@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block content %}
+<p class="eyebrow">Company documents</p>
+<h1>Policies</h1>
+{% if can_manage %}
+<section class="panel upload-panel">
+  <h2>Upload a draft</h2>
+  <form method="post" action="/policies/upload" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="policy-name">Policy name</label>
+    <input id="policy-name" name="name" required>
+    <label for="policy-file">PDF or Word file</label>
+    <input id="policy-file" name="file" type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required>
+    <button class="button" type="submit">Upload</button>
+  </form>
+</section>
+{% endif %}
+<section class="panel">
+  <h2>Policy versions</h2>
+  {% if policies %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Name</th><th>Version</th><th>Status</th><th>Uploaded by</th><th>Actions</th></tr></thead>
+    <tbody>
+    {% for policy in policies %}
+    <tr>
+      <td>{{ policy.name }}</td><td>{{ policy.version }}</td><td><span class="status {{ policy.status }}">{{ policy.status }}</span></td><td>{{ policy.uploaded_by }}</td>
+      <td class="actions">
+        {% if can_manage %}
+        <a class="button secondary small" href="/policies/{{ policy.id }}/download" hx-boost="false">Download</a>
+        {% if policy.status != 'active' %}
+        <form method="post" action="/policies/{{ policy.id }}/activate">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="button small" type="submit">Activate</button>
+        </form>
+        {% endif %}
+        {% else %}
+        <span class="muted">View only</span>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<p class="muted">No policies are available for this company.</p>{% endif %}
+</section>
+{% endblock %}

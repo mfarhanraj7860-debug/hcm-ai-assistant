@@ -1,0 +1,699 @@
+"""Server-rendered FastAPI dashboard for administrative workflows."""
+
+from dataclasses import dataclass
+import secrets
+from pathlib import Path
+from typing import Annotated, Any
+from urllib.parse import quote, urlencode
+from uuid import UUID
+
+import httpx
+from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from dashboard.client import AgentUnavailable, request_agent
+from dashboard.config import DashboardSettings, get_dashboard_settings
+from dashboard.security import read_signed_value, sign_value
+
+
+BASE_DIRECTORY = Path(__file__).resolve().parent
+SESSION_COOKIE = "hcm_dashboard_session"
+CSRF_COOKIE = "hcm_dashboard_csrf"
+KNOWN_ROLES = {"employee", "credit_manager", "product_owner"}
+ROLE_LABELS = {
+    "employee": "Employee",
+    "credit_manager": "Credit manager",
+    "product_owner": "Product owner",
+}
+SAFE_MESSAGES = {
+    "bad_input": "Please check the form values and try again.",
+    "file_too_big": "The policy file is too big.",
+    "forbidden": "You do not have permission to do that.",
+    "not_enough_credits": "There are not enough credits in the company pool.",
+    "chat_credits": "You need more credits to search policies.",
+    "not_found": "The requested item was not found.",
+    "service_unavailable": "The service could not complete the request. Please try again.",
+    "wrong_file_type": "Only PDF and Word policy files are allowed.",
+}
+SAFE_NOTICES = {
+    "company_registered": "Company registered.",
+    "credits_added": "Credits added to the company pool.",
+    "credits_assigned": "Credits assigned to the employee.",
+    "policy_activated": "Policy activated.",
+    "policy_uploaded": "Policy uploaded as a draft.",
+}
+
+templates = Jinja2Templates(directory=BASE_DIRECTORY / "templates")
+
+
+@dataclass(frozen=True)
+class DashboardSession:
+    token: str
+    identity: dict[str, str]
+
+
+class LoginRequired(RuntimeError):
+    pass
+
+
+class DashboardForbidden(RuntimeError):
+    def __init__(self, session: DashboardSession) -> None:
+        self.session = session
+
+
+class CsrfRejected(RuntimeError):
+    pass
+
+
+def create_app(
+    settings: DashboardSettings | None = None,
+    *,
+    agent_transport: httpx.AsyncBaseTransport | None = None,
+) -> FastAPI:
+    dashboard = FastAPI(title="HCM Administration Dashboard")
+    dashboard.state.dashboard_settings = settings or get_dashboard_settings()
+    dashboard.state.agent_transport = agent_transport
+    dashboard.mount(
+        "/static",
+        StaticFiles(directory=BASE_DIRECTORY / "static"),
+        name="static",
+    )
+    _register_routes(dashboard)
+    _register_error_handlers(dashboard)
+    return dashboard
+
+
+def _register_routes(dashboard: FastAPI) -> None:
+    @dashboard.get("/login", response_class=HTMLResponse)
+    async def login_page(request: Request) -> Response:
+        return _render(request, "login.html", page_title="Development login")
+
+    @dashboard.post("/login", response_class=HTMLResponse)
+    async def login(
+        request: Request,
+        token: Annotated[str, Form()],
+        csrf_token: Annotated[str, Form()],
+    ) -> Response:
+        _check_csrf(request, csrf_token)
+        candidate = token.strip()
+        if not candidate:
+            return _render(
+                request,
+                "login.html",
+                status_code=401,
+                page_title="Development login",
+                error="The development token was refused.",
+            )
+        try:
+            response = await request_agent(request, "GET", "/me", candidate)
+        except AgentUnavailable:
+            return _render(
+                request,
+                "login.html",
+                status_code=503,
+                page_title="Development login",
+                error=SAFE_MESSAGES["service_unavailable"],
+            )
+        if response.status_code >= 500:
+            return _render(
+                request,
+                "login.html",
+                status_code=503,
+                page_title="Development login",
+                error=SAFE_MESSAGES["service_unavailable"],
+            )
+        identity = _read_identity(response)
+        if identity is None:
+            return _render(
+                request,
+                "login.html",
+                status_code=401,
+                page_title="Development login",
+                error="The development token was refused.",
+            )
+
+        redirect = RedirectResponse("/", status_code=303)
+        settings = request.app.state.dashboard_settings
+        redirect.set_cookie(
+            SESSION_COOKIE,
+            sign_value(
+                candidate,
+                settings.dashboard_session_secret.get_secret_value(),
+            ),
+            httponly=True,
+            secure=settings.dashboard_cookie_secure,
+            samesite="lax",
+            path="/",
+        )
+        return redirect
+
+    @dashboard.post("/logout")
+    async def logout(
+        request: Request,
+        csrf_token: Annotated[str, Form()],
+    ) -> Response:
+        _check_csrf(request, csrf_token)
+        response = RedirectResponse("/login", status_code=303)
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        response.delete_cookie(CSRF_COOKIE, path="/")
+        return response
+
+    @dashboard.get("/", response_class=HTMLResponse)
+    async def home(request: Request) -> Response:
+        session = await _authenticated_session(request)
+        return _render(
+            request,
+            "home.html",
+            identity=session.identity,
+            page_title="Dashboard",
+        )
+
+    @dashboard.get("/companies", response_class=HTMLResponse)
+    async def companies(request: Request) -> Response:
+        session = await _authenticated_session(request)
+        _require_role(session, "product_owner")
+        records, error = await _get_json(request, session, "/admin/companies", [])
+        return _render(
+            request,
+            "companies.html",
+            identity=session.identity,
+            page_title="Companies",
+            companies=records,
+            error=_message(request, error),
+            notice=_notice(request),
+        )
+
+    @dashboard.post("/companies/register")
+    async def register_company(
+        request: Request,
+        name: Annotated[str, Form()],
+        csrf_token: Annotated[str, Form()],
+    ) -> Response:
+        session = await _authenticated_session(request)
+        _require_role(session, "product_owner")
+        _check_csrf(request, csrf_token)
+        if not name.strip():
+            return _redirect("/companies", error="bad_input")
+        error = await _send_json(
+            request,
+            session,
+            "POST",
+            "/admin/companies",
+            {"name": name.strip()},
+        )
+        return _redirect(
+            "/companies",
+            error=error,
+            notice=None if error else "company_registered",
+        )
+
+    @dashboard.post("/companies/{company_id}/credits")
+    async def give_company_credits(
+        request: Request,
+        company_id: str,
+        amount: Annotated[str, Form()],
+        csrf_token: Annotated[str, Form()],
+    ) -> Response:
+        session = await _authenticated_session(request)
+        _require_role(session, "product_owner")
+        _check_csrf(request, csrf_token)
+        whole_amount = _positive_whole_number(amount)
+        if whole_amount is None or not company_id.strip():
+            return _redirect("/companies", error="bad_input")
+        error = await _send_json(
+            request,
+            session,
+            "POST",
+            f"/admin/companies/{quote(company_id, safe='')}/credits",
+            {"amount": whole_amount},
+        )
+        return _redirect(
+            "/companies",
+            error=error,
+            notice=None if error else "credits_added",
+        )
+
+    @dashboard.get("/credits", response_class=HTMLResponse)
+    async def credits(request: Request) -> Response:
+        session = await _authenticated_session(request)
+        _require_role(session, "credit_manager", "employee")
+        identity = session.identity
+        errors: list[str] = []
+        ledger, ledger_error = await _get_json(
+            request,
+            session,
+            "/credits/ledger",
+            [],
+        )
+        if ledger_error:
+            errors.append(SAFE_MESSAGES[ledger_error])
+
+        context: dict[str, Any] = {
+            "identity": identity,
+            "page_title": "Company credits" if identity["role"] == "credit_manager" else "My credits",
+            "ledger": ledger,
+            "notice": _notice(request),
+        }
+        if identity["role"] == "credit_manager":
+            pools, pool_error = await _get_json(request, session, "/credits/pool", [])
+            employees, employee_error = await _get_json(
+                request,
+                session,
+                "/company/employees",
+                [],
+            )
+            context.update(pools=pools, employees=employees)
+            for error in (pool_error, employee_error):
+                if error:
+                    errors.append(SAFE_MESSAGES[error])
+        else:
+            balance, balance_error = await _get_json(
+                request,
+                session,
+                "/credits/me",
+                {},
+            )
+            context["balance"] = balance
+            if balance_error:
+                errors.append(SAFE_MESSAGES[balance_error])
+        requested_error = _message(request, request.query_params.get("error"))
+        if requested_error:
+            errors.append(requested_error)
+        context["error"] = " ".join(dict.fromkeys(errors)) or None
+        return _render(request, "credits.html", **context)
+
+    @dashboard.post("/credits/assign")
+    async def assign_credits(
+        request: Request,
+        employee_id: Annotated[str, Form()],
+        amount: Annotated[str, Form()],
+        csrf_token: Annotated[str, Form()],
+    ) -> Response:
+        session = await _authenticated_session(request)
+        _require_role(session, "credit_manager")
+        _check_csrf(request, csrf_token)
+        whole_amount = _positive_whole_number(amount)
+        if whole_amount is None or not employee_id.strip():
+            return _redirect("/credits", error="bad_input")
+        error = await _send_json(
+            request,
+            session,
+            "POST",
+            "/credits/assign",
+            {"employee_id": employee_id.strip(), "amount": whole_amount},
+        )
+        return _redirect(
+            "/credits",
+            error=error,
+            notice=None if error else "credits_assigned",
+        )
+
+    @dashboard.get("/policies", response_class=HTMLResponse)
+    async def policies(request: Request) -> Response:
+        session = await _authenticated_session(request)
+        records, error = await _get_json(request, session, "/policies", [])
+        return _render(
+            request,
+            "policies.html",
+            identity=session.identity,
+            page_title="Policies",
+            policies=records,
+            can_manage=session.identity["role"] in {"credit_manager", "product_owner"},
+            error=_message(request, error),
+            notice=_notice(request),
+        )
+
+    @dashboard.post("/policies/upload")
+    async def upload_policy(
+        request: Request,
+        name: Annotated[str, Form()],
+        csrf_token: Annotated[str, Form()],
+        file: Annotated[UploadFile, File()],
+    ) -> Response:
+        session = await _authenticated_session(request)
+        _require_role(session, "credit_manager", "product_owner")
+        _check_csrf(request, csrf_token)
+        if not name.strip() or not file.filename:
+            return _redirect("/policies", error="bad_input")
+        try:
+            response = await request_agent(
+                request,
+                "POST",
+                "/policies/upload",
+                session.token,
+                data={"name": name.strip()},
+                files={
+                    "file": (
+                        file.filename,
+                        await file.read(),
+                        file.content_type or "application/octet-stream",
+                    )
+                },
+            )
+            error = _response_error(response)
+        except AgentUnavailable:
+            error = "service_unavailable"
+        return _redirect(
+            "/policies",
+            error=error,
+            notice=None if error else "policy_uploaded",
+        )
+
+    @dashboard.post("/policies/{policy_id}/activate")
+    async def activate_policy(
+        request: Request,
+        policy_id: UUID,
+        csrf_token: Annotated[str, Form()],
+    ) -> Response:
+        session = await _authenticated_session(request)
+        _require_role(session, "credit_manager", "product_owner")
+        _check_csrf(request, csrf_token)
+        error = await _send_json(
+            request,
+            session,
+            "POST",
+            f"/policies/{policy_id}/activate",
+            None,
+        )
+        return _redirect(
+            "/policies",
+            error=error,
+            notice=None if error else "policy_activated",
+        )
+
+    @dashboard.get("/policies/{policy_id}/download")
+    async def download_policy(request: Request, policy_id: UUID) -> Response:
+        session = await _authenticated_session(request)
+        try:
+            upstream = await request_agent(
+                request,
+                "GET",
+                f"/policies/{policy_id}/file",
+                session.token,
+            )
+        except AgentUnavailable:
+            return _redirect("/policies", error="service_unavailable")
+        error = _response_error(upstream)
+        if error:
+            return _redirect("/policies", error=error)
+        return Response(
+            content=upstream.content,
+            media_type=upstream.headers.get("content-type", "application/octet-stream"),
+            headers={
+                "Content-Disposition": upstream.headers.get(
+                    "content-disposition",
+                    "attachment; filename=policy-document",
+                )
+            },
+        )
+
+    @dashboard.get("/chat", response_class=HTMLResponse)
+    async def chat_page(request: Request) -> Response:
+        session = await _authenticated_session(request)
+        return _render(
+            request,
+            "chat.html",
+            identity=session.identity,
+            page_title="Chat",
+        )
+
+    @dashboard.post("/chat", response_class=HTMLResponse)
+    async def chat_message(
+        request: Request,
+        question: Annotated[str, Form()],
+        csrf_token: Annotated[str, Form()],
+    ) -> Response:
+        session = await _authenticated_session(request)
+        _check_csrf(request, csrf_token)
+        question = question.strip()
+        if not question or len(question) > 2000:
+            return _render(
+                request, "chat.html", identity=session.identity,
+                page_title="Chat", error=SAFE_MESSAGES["bad_input"],
+                status_code=422,
+            )
+        upstream = None
+        try:
+            upstream = await request_agent(
+                request, "POST", "/chat/ask", session.token,
+                json={"question": question},
+            )
+        except AgentUnavailable:
+            error = "service_unavailable"
+        else:
+            error = "chat_credits" if upstream.status_code == 409 else _response_error(upstream)
+        if error:
+            return _render(
+                request, "chat.html", identity=session.identity,
+                page_title="Chat", question=question,
+                error=SAFE_MESSAGES[error], status_code=upstream.status_code if upstream is not None else 503,
+            )
+        try:
+            answer = upstream.json()
+            if not isinstance(answer["answer"], str) or not isinstance(answer["sources"], list):
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            return _render(
+                request, "chat.html", identity=session.identity,
+                page_title="Chat", question=question,
+                error=SAFE_MESSAGES["service_unavailable"], status_code=503,
+            )
+        return _render(
+            request, "chat.html", identity=session.identity,
+            page_title="Chat", question=question, reply=answer,
+        )
+
+    @dashboard.get("/settings", response_class=HTMLResponse)
+    async def settings_placeholder(request: Request) -> Response:
+        session = await _authenticated_session(request)
+        return _render(
+            request,
+            "placeholder.html",
+            identity=session.identity,
+            page_title="Admin settings",
+            placeholder="Admin settings are not part of this stage.",
+        )
+
+
+def _register_error_handlers(dashboard: FastAPI) -> None:
+    @dashboard.exception_handler(LoginRequired)
+    async def login_required(request: Request, error: LoginRequired) -> Response:
+        del error
+        response = RedirectResponse("/login", status_code=303)
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return response
+
+    @dashboard.exception_handler(DashboardForbidden)
+    async def dashboard_forbidden(
+        request: Request,
+        error: DashboardForbidden,
+    ) -> Response:
+        return _render(
+            request,
+            "error.html",
+            status_code=403,
+            identity=error.session.identity,
+            page_title="No permission",
+            error=SAFE_MESSAGES["forbidden"],
+        )
+
+    @dashboard.exception_handler(CsrfRejected)
+    async def csrf_rejected(request: Request, error: CsrfRejected) -> Response:
+        del error
+        return _render(
+            request,
+            "error.html",
+            status_code=403,
+            page_title="Request refused",
+            error="The form expired or was invalid. Reload the page and try again.",
+        )
+
+    @dashboard.exception_handler(AgentUnavailable)
+    async def agent_unavailable(
+        request: Request,
+        error: AgentUnavailable,
+    ) -> Response:
+        del error
+        return _render(
+            request,
+            "error.html",
+            status_code=503,
+            page_title="Service unavailable",
+            error=SAFE_MESSAGES["service_unavailable"],
+        )
+
+
+async def _authenticated_session(request: Request) -> DashboardSession:
+    settings = request.app.state.dashboard_settings
+    token = read_signed_value(
+        request.cookies.get(SESSION_COOKIE),
+        settings.dashboard_session_secret.get_secret_value(),
+    )
+    if token is None:
+        raise LoginRequired
+    response = await request_agent(request, "GET", "/me", token)
+    identity = _read_identity(response)
+    if identity is None:
+        raise LoginRequired
+    return DashboardSession(token=token, identity=identity)
+
+
+def _read_identity(response: httpx.Response) -> dict[str, str] | None:
+    if response.status_code != 200:
+        return None
+    try:
+        data = response.json()
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    user_id = data.get("user_id")
+    company_id = data.get("company_id")
+    role = data.get("role")
+    if (
+        not isinstance(user_id, str)
+        or not user_id
+        or not isinstance(company_id, str)
+        or not company_id
+        or role not in KNOWN_ROLES
+    ):
+        return None
+    return {"user_id": user_id, "company_id": company_id, "role": role}
+
+
+def _require_role(session: DashboardSession, *roles: str) -> None:
+    if session.identity["role"] not in roles:
+        raise DashboardForbidden(session)
+
+
+async def _get_json(
+    request: Request,
+    session: DashboardSession,
+    path: str,
+    default: Any,
+) -> tuple[Any, str | None]:
+    try:
+        response = await request_agent(request, "GET", path, session.token)
+    except AgentUnavailable:
+        return default, "service_unavailable"
+    error = _response_error(response)
+    if error:
+        return default, error
+    try:
+        return response.json(), None
+    except ValueError:
+        return default, "service_unavailable"
+
+
+async def _send_json(
+    request: Request,
+    session: DashboardSession,
+    method: str,
+    path: str,
+    body: dict[str, Any] | None,
+) -> str | None:
+    try:
+        response = await request_agent(
+            request,
+            method,
+            path,
+            session.token,
+            json=body,
+        )
+    except AgentUnavailable:
+        return "service_unavailable"
+    return _response_error(response)
+
+
+def _response_error(response: httpx.Response) -> str | None:
+    if 200 <= response.status_code < 300:
+        return None
+    if response.status_code == 401:
+        raise LoginRequired
+    return {
+        403: "forbidden",
+        404: "not_found",
+        409: "not_enough_credits",
+        413: "file_too_big",
+        415: "wrong_file_type",
+        422: "bad_input",
+    }.get(response.status_code, "service_unavailable")
+
+
+def _render(
+    request: Request,
+    template_name: str,
+    *,
+    status_code: int = 200,
+    **context: Any,
+) -> Response:
+    settings = request.app.state.dashboard_settings
+    secret = settings.dashboard_session_secret.get_secret_value()
+    csrf_token = read_signed_value(request.cookies.get(CSRF_COOKIE), secret)
+    new_csrf = csrf_token is None
+    if csrf_token is None:
+        csrf_token = secrets.token_urlsafe(32)
+    context.update(
+        csrf_token=csrf_token,
+        role_labels=ROLE_LABELS,
+    )
+    response = templates.TemplateResponse(
+        request=request,
+        name=template_name,
+        context=context,
+        status_code=status_code,
+    )
+    if new_csrf:
+        response.set_cookie(
+            CSRF_COOKIE,
+            sign_value(csrf_token, secret),
+            httponly=True,
+            secure=settings.dashboard_cookie_secure,
+            samesite="lax",
+            path="/",
+        )
+    return response
+
+
+def _check_csrf(request: Request, supplied_token: str) -> None:
+    settings = request.app.state.dashboard_settings
+    expected = read_signed_value(
+        request.cookies.get(CSRF_COOKIE),
+        settings.dashboard_session_secret.get_secret_value(),
+    )
+    if expected is None or not secrets.compare_digest(expected, supplied_token):
+        raise CsrfRejected
+
+
+def _positive_whole_number(value: str) -> int | None:
+    stripped = value.strip()
+    if not stripped.isascii() or not stripped.isdigit():
+        return None
+    amount = int(stripped)
+    return amount if amount > 0 else None
+
+
+def _redirect(
+    path: str,
+    *,
+    error: str | None = None,
+    notice: str | None = None,
+) -> RedirectResponse:
+    query = {key: value for key, value in {"error": error, "notice": notice}.items() if value}
+    location = f"{path}?{urlencode(query)}" if query else path
+    return RedirectResponse(location, status_code=303)
+
+
+def _message(request: Request, code: str | None) -> str | None:
+    requested_code = code or request.query_params.get("error")
+    return SAFE_MESSAGES.get(requested_code) if requested_code else None
+
+
+def _notice(request: Request) -> str | None:
+    return SAFE_NOTICES.get(request.query_params.get("notice", ""))
+
+
+app = create_app()
+

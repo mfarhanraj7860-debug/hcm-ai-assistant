@@ -1,0 +1,60 @@
+(() => {
+  const form = document.getElementById("chat-form");
+  const messages = document.getElementById("chat-messages");
+  const questionInput = document.getElementById("chat-question");
+  if (!form || !messages || !questionInput) return;
+
+  function turn(label, text, className, source) {
+    const box = document.createElement("div");
+    box.className = `chat-turn ${className}`;
+    const title = document.createElement("strong");
+    title.textContent = label;
+    const body = document.createElement("p");
+    body.textContent = text;
+    box.append(title, body);
+    if (source) {
+      const citation = document.createElement("p");
+      citation.className = "chat-source";
+      citation.textContent = source;
+      box.append(citation);
+    }
+    messages.append(box);
+    box.scrollIntoView({ block: "nearest" });
+    return box;
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const question = questionInput.value.trim();
+    if (!question || question.length > 2000) return;
+    const button = form.querySelector("button[type=submit]");
+    button.disabled = true;
+    const payload = new FormData(form);
+    payload.set("question", question);
+    turn("You", question, "user-turn");
+    questionInput.value = "";
+    const pending = turn("Assistant", "Searching active policies…", "assistant-turn");
+    try {
+      const response = await fetch(form.action, {
+        method: "POST",
+        body: payload,
+        credentials: "same-origin",
+        headers: { Accept: "text/html" },
+      });
+      if (response.redirected && new URL(response.url).pathname === "/login") {
+        window.location.assign(response.url);
+        return;
+      }
+      const html = new DOMParser().parseFromString(await response.text(), "text/html");
+      const reply = html.querySelector("#chat-messages .assistant-turn");
+      const error = html.querySelector(".alert.error");
+      if (reply) pending.replaceWith(reply);
+      else pending.querySelector("p").textContent = error?.textContent || "The search could not complete. Please try again.";
+    } catch (_) {
+      pending.querySelector("p").textContent = "The search could not complete. Please try again.";
+    } finally {
+      button.disabled = false;
+      questionInput.focus();
+    }
+  });
+})();

@@ -1,0 +1,51 @@
+[
+  {
+    "user_id": "manager-a",
+    "name": "Manager A",
+    "company_id": "company-a",
+    "role": "credit_manager",
+    "balance": 0
+  },
+  {
+    "user_id": "employee-a1",
+    "name": "Employee A One",
+    "company_id": "company-a",
+    "role": "employee",
+    "balance": 8
+  },
+  {
+    "user_id": "employee-a2",
+    "name": "Employee A Two",
+    "company_id": "company-a",
+    "role": "employee",
+    "balance": 0
+  },
+  {
+    "user_id": "manager-b",
+    "name": "Manager B",
+    "company_id": "company-b",
+    "role": "credit_manager",
+    "balance": 0
+  },
+  {
+    "user_id": "employee-b1",
+    "name": "Employee B One",
+    "company_id": "company-b",
+    "role": "employee",
+    "balance": 10
+  },
+  {
+    "user_id": "employee-b2",
+    "name": "Employee B Two",
+    "company_id": "company-b",
+    "role": "employee",
+    "balance": 0
+  },
+  {
+    "user_id": "product-owner",
+    "name": "Product Owner",
+    "company_id": "platform",
+    "role": "product_owner",
+    "balance": 0
+  }
+]

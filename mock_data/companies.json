@@ -1,0 +1,17 @@
+[
+  {
+    "id": "company-a",
+    "name": "Company A",
+    "credit_pool": 0
+  },
+  {
+    "id": "company-b",
+    "name": "Company B",
+    "credit_pool": 80
+  },
+  {
+    "id": "company-a98f4361-c408-4c49-82a5-00494c19546a",
+    "name": "Synthetic Dashboard Company 625a7523 <script>window.syntheticDashboardCheck=true</script>",
+    "credit_pool": 1000
+  }
+]

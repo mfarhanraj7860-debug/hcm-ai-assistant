@@ -1,0 +1,106 @@
+"""Role permissions for the HCM AI assistant.
+
+Permission table:
+
+| Action                 | Employee | Credit manager | Product owner |
+|------------------------|----------|----------------|---------------|
+| ask_policy_question    | yes      | yes            | yes           |
+| view_own_data          | yes      | yes            | yes           |
+| assign_credits         | no       | yes            | no            |
+| register_company       | no       | no             | yes           |
+| give_company_credits   | no       | no             | yes           |
+| view_credit_pool       | no       | yes            | yes           |
+| view_credit_ledger     | yes      | yes            | yes           |
+| view_companies         | no       | no             | yes           |
+| view_credit_prices     | yes      | yes            | yes           |
+| manage_policies        | no       | yes            | yes           |
+| search_policies        | yes      | yes            | yes           |
+| read_policy_document   | yes      | yes            | yes           |
+| view_company_employees | no       | yes            | yes           |
+"""
+
+from enum import StrEnum
+
+from app.auth.roles import Role
+from app.auth.service import Identity
+
+
+class Action(StrEnum):
+    ASK_POLICY_QUESTION = "ask_policy_question"
+    VIEW_OWN_DATA = "view_own_data"
+    ASSIGN_CREDITS = "assign_credits"
+    REGISTER_COMPANY = "register_company"
+    GIVE_COMPANY_CREDITS = "give_company_credits"
+    VIEW_CREDIT_POOL = "view_credit_pool"
+    VIEW_CREDIT_LEDGER = "view_credit_ledger"
+    VIEW_COMPANIES = "view_companies"
+    VIEW_CREDIT_PRICES = "view_credit_prices"
+    MANAGE_POLICIES = "manage_policies"
+    SEARCH_POLICIES = "search_policies"
+    READ_POLICY_DOCUMENT = "read_policy_document"
+    VIEW_COMPANY_EMPLOYEES = "view_company_employees"
+
+
+ROLE_PERMISSIONS: dict[Role, frozenset[Action]] = {
+    Role.EMPLOYEE: frozenset(
+        {
+            Action.ASK_POLICY_QUESTION,
+            Action.VIEW_OWN_DATA,
+            Action.VIEW_CREDIT_LEDGER,
+            Action.VIEW_CREDIT_PRICES,
+            Action.SEARCH_POLICIES,
+            Action.READ_POLICY_DOCUMENT,
+        }
+    ),
+    Role.CREDIT_MANAGER: frozenset(
+        {
+            Action.ASK_POLICY_QUESTION,
+            Action.VIEW_OWN_DATA,
+            Action.ASSIGN_CREDITS,
+            Action.VIEW_CREDIT_POOL,
+            Action.VIEW_CREDIT_LEDGER,
+            Action.VIEW_CREDIT_PRICES,
+            Action.MANAGE_POLICIES,
+            Action.SEARCH_POLICIES,
+            Action.READ_POLICY_DOCUMENT,
+            Action.VIEW_COMPANY_EMPLOYEES,
+        }
+    ),
+    Role.PRODUCT_OWNER: frozenset(
+        {
+            Action.ASK_POLICY_QUESTION,
+            Action.VIEW_OWN_DATA,
+            Action.REGISTER_COMPANY,
+            Action.GIVE_COMPANY_CREDITS,
+            Action.VIEW_CREDIT_POOL,
+            Action.VIEW_CREDIT_LEDGER,
+            Action.VIEW_COMPANIES,
+            Action.VIEW_CREDIT_PRICES,
+            Action.MANAGE_POLICIES,
+            Action.SEARCH_POLICIES,
+            Action.READ_POLICY_DOCUMENT,
+            Action.VIEW_COMPANY_EMPLOYEES,
+        }
+    ),
+}
+
+
+def can(user: Identity, action: Action | str) -> bool:
+    """Return whether a verified identity may perform an action."""
+
+    try:
+        role = Role(user.role)
+        known_action = Action(action)
+    except ValueError:
+        return False
+    return known_action in ROLE_PERMISSIONS.get(role, frozenset())
+
+
+def same_company(user: Identity, company_id: str) -> bool:
+    """Allow access to the user's company, or all companies for product owner."""
+
+    try:
+        role = Role(user.role)
+    except ValueError:
+        return False
+    return role is Role.PRODUCT_OWNER or user.company_id == company_id

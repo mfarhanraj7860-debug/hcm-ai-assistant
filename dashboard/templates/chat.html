@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block content %}
+<p class="eyebrow">Policy assistant</p>
+<h1>Chat</h1>
+<p class="lead">Ask about an active policy in your company. Each search uses credits and shows a concise answer with its source.</p>
+<section class="panel chat-panel" aria-label="Conversation">
+  <div id="chat-messages" class="chat-messages" aria-live="polite">
+    {% if question %}
+    <div class="chat-turn user-turn"><strong>You</strong><p>{{ question }}</p></div>
+    {% endif %}
+    {% if reply %}
+    <div class="chat-turn assistant-turn"><strong>Assistant</strong><p>{{ reply.answer }}</p>
+      {% for source in reply.sources %}
+      <p class="chat-source">Source: {{ source.policy_name }}, version {{ source.version }}{% if source.page_number %}, page {{ source.page_number }}{% endif %}</p>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
+  <form id="chat-form" method="post" action="/chat" hx-boost="false">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="chat-question">Your question</label>
+    <textarea id="chat-question" name="question" rows="3" maxlength="2000" required placeholder="What does the leave policy say about annual leave?"></textarea>
+    <button class="button" type="submit">Send</button>
+  </form>
+</section>
+<script src="{{ url_for('static', path='/chat.js') }}" defer></script>
+{% endblock %}

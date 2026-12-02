@@ -1,0 +1,10 @@
+.venv/
+.venv-win/
+.hcm-local/
+.env
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+test_screenshots/
+.git/
+

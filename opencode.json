@@ -1,0 +1,25 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "kaggle/qwen3.5:35b-a3b",
+  "providers": {
+    "kaggle": {
+      "name": "Kaggle Qwen",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://grill-adoption-brush-delaware.trycloudflare.com/v1",
+        "apiKey": "not-needed"
+      },
+      "models": {
+        "qwen3.5:35b-a3b": {
+          "name": "Qwen3.5 35B (Kaggle)",
+          "limit": {
+            "context": 131072,
+            "output": 8192
+          }
+        }
+      }
+    }
+  }
+}
+
+

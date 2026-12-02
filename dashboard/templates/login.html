@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="login-card">
+  <p class="eyebrow">Mock access only</p>
+  <h1>Development login</h1>
+  <p class="muted">Paste one of the fake development tokens. The value is stored only in a signed, HttpOnly cookie.</p>
+  <form method="post" action="/login">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="token">Fake token</label>
+    <input id="token" name="token" type="password" autocomplete="off" required>
+    <button class="button" type="submit">Sign in</button>
+  </form>
+</section>
+{% endblock %}
+

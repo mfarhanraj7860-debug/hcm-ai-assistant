@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block content %}
+<p class="eyebrow">Credits</p>
+<h1>{{ page_title }}</h1>
+{% if identity.role == 'credit_manager' %}
+<div class="stat-row">
+  {% for pool in pools %}<div class="stat"><span>Company pool</span><strong>{{ pool.credit_pool }}</strong></div>{% endfor %}
+</div>
+<div class="two-column">
+  <section class="panel">
+    <h2>Assign credits</h2>
+    <form method="post" action="/credits/assign">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label for="employee">Employee</label>
+      <select id="employee" name="employee_id" required>
+        <option value="">Choose an employee</option>
+        {% for employee in employees if employee.role == 'employee' %}
+        <option value="{{ employee.id }}">{{ employee.name }} · {{ employee.credit_balance }} credits</option>
+        {% endfor %}
+      </select>
+      <label for="amount">Amount</label>
+      <input id="amount" name="amount" type="number" min="1" step="1" required>
+      <button class="button" type="submit">Assign</button>
+    </form>
+  </section>
+  <section class="panel wide">
+    <h2>Employees</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Name</th><th>ID</th><th>Role</th><th>Balance</th></tr></thead>
+      <tbody>{% for employee in employees %}<tr><td>{{ employee.name }}</td><td><code>{{ employee.id }}</code></td><td>{{ employee.role }}</td><td>{{ employee.credit_balance }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </section>
+</div>
+{% else %}
+<div class="stat-row"><div class="stat"><span>My credit balance</span><strong>{{ balance.balance if balance else '—' }}</strong></div></div>
+{% endif %}
+<section class="panel">
+  <h2>{% if identity.role == 'employee' %}My ledger{% else %}Company ledger{% endif %}</h2>
+  {% if ledger %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Time</th><th>Type</th><th>User</th><th>Amount</th><th>Balance after</th></tr></thead>
+    <tbody>{% for entry in ledger %}<tr><td>{{ entry.time }}</td><td>{{ entry.type }}</td><td><code>{{ entry.user_id }}</code></td><td>{{ entry.amount }}</td><td>{{ entry.balance_after }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<p class="muted">No credit moves are available.</p>{% endif %}
+</section>
+{% endblock %}
+

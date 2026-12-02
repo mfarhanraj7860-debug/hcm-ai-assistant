@@ -1,0 +1,13 @@
+fastapi
+uvicorn
+langgraph
+psycopg[binary]
+pgvector
+python-dotenv
+pydantic-settings
+httpx
+jinja2
+pytest
+pypdf
+python-docx
+python-multipart

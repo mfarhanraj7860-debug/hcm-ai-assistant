@@ -1,0 +1,103 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-hcm_ai}
+      POSTGRES_USER: ${POSTGRES_USER:-hcm}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hcm_dev_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro
+      - ./db/migrations/001_create_audit_records.sql:/docker-entrypoint-initdb.d/01-audit.sql:ro
+      - ./db/migrations/002_create_policy_tables.sql:/docker-entrypoint-initdb.d/02-policies.sql:ro
+      - ./db/migrations/003_set_policy_embedding_dimensions.sql:/docker-entrypoint-initdb.d/03-policy-vector-size.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mock_backend:
+    build: .
+    env_file:
+      - .env
+    command: uvicorn mock_server.main:app --host 0.0.0.0 --port 9000 --reload
+    ports:
+      - "9000:9000"
+    volumes:
+      - .:/app
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/openapi.json', timeout=2)",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  agent:
+    build: .
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-hcm}:${POSTGRES_PASSWORD:-hcm_dev_password}@db:5432/${POSTGRES_DB:-hcm_ai}
+      BACKEND_BASE_URL: http://mock_backend:9000
+      DASHBOARD_ORIGIN: http://127.0.0.1:8080
+    command: sh -c "python -m scripts.migrate && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+    ports:
+      - "8000:8000"
+    volumes:
+      - .:/app
+    depends_on:
+      db:
+        condition: service_healthy
+      mock_backend:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  dashboard:
+    build: .
+    env_file:
+      - .env
+    environment:
+      AGENT_API_URL: http://agent:8000
+    command: uvicorn dashboard.main:app --host 0.0.0.0 --port 8080 --reload
+    ports:
+      - "8080:8080"
+    volumes:
+      - .:/app
+    depends_on:
+      agent:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/login', timeout=2)",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  postgres_data:

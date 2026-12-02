@@ -1,0 +1,6 @@
+Start: docker compose up -d --wait db
+Stop: docker compose down
+
+
+for mock : uvicorn mock_server.main:app --reload --port 8001
+            uvicorn app.main:app --reload --port 8000

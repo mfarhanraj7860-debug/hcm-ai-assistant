@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ page_title }} · HCM Dashboard</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='/dashboard.css') }}">
+  <script src="https://cdn.jsdelivr.net/npm/htmx.org@2.0.11/dist/htmx.min.js" integrity="sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg" crossorigin="anonymous"></script>
+</head>
+<body hx-boost="true">
+  {% if identity %}
+  <header class="site-header">
+    <a class="brand" href="/">HCM Dashboard</a>
+    <div class="identity">
+      <span>{{ role_labels[identity.role] }}</span>
+      <span class="muted">Company: {{ identity.company_id }}</span>
+      <form method="post" action="/logout">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="button secondary" type="submit">Logout</button>
+      </form>
+    </div>
+  </header>
+  <nav class="menu" aria-label="Main navigation">
+    <a href="/">Overview</a>
+    {% if identity.role == 'product_owner' %}
+    <a href="/companies">Companies</a>
+    {% elif identity.role in ['credit_manager', 'employee'] %}
+    <a href="/credits">{% if identity.role == 'employee' %}My credits{% else %}Company credits{% endif %}</a>
+    {% endif %}
+    <a href="/policies">Policies</a>
+    <a href="/chat">Chat</a>
+    <a href="/settings">Admin settings <span class="tag">Coming soon</span></a>
+  </nav>
+  {% endif %}
+  <main class="page">
+    {% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
+    {% if notice %}<div class="alert success" role="status">{{ notice }}</div>{% endif %}
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>
+

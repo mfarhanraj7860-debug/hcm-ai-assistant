@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block content %}
+<p class="eyebrow">Product owner</p>
+<h1>Companies</h1>
+<div class="two-column">
+  <section class="panel">
+    <h2>Register company</h2>
+    <form method="post" action="/companies/register">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label for="company-name">Company name</label>
+      <input id="company-name" name="name" maxlength="200" required>
+      <button class="button" type="submit">Register</button>
+    </form>
+  </section>
+  <section class="panel wide">
+    <h2>Company pools</h2>
+    {% if companies %}
+    <div class="table-wrap"><table>
+      <thead><tr><th>Company</th><th>ID</th><th>Pool</th><th>Add credits</th></tr></thead>
+      <tbody>
+      {% for company in companies %}
+      <tr>
+        <td>{{ company.name }}</td>
+        <td><code>{{ company.id }}</code></td>
+        <td>{{ company.credit_pool }}</td>
+        <td>
+          <form class="inline-form" method="post" action="/companies/{{ company.id | urlencode }}/credits">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <label class="sr-only" for="amount-{{ loop.index }}">Credit amount</label>
+            <input id="amount-{{ loop.index }}" name="amount" type="number" min="1" step="1" required>
+            <button class="button small" type="submit">Add</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    {% else %}<p class="muted">No companies are available.</p>{% endif %}
+  </section>
+</div>
+{% endblock %}
+

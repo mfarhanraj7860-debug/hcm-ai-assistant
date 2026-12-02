@@ -1,0 +1,352 @@
+"""Dashboard login, role navigation, and safe-error tests."""
+
+import asyncio
+from collections.abc import Awaitable, Callable
+import re
+
+import httpx
+from dashboard.config import DashboardSettings
+from dashboard.main import create_app
+
+
+IDENTITIES = {
+    "secret-employee-token": {
+        "user_id": "employee-a1",
+        "company_id": "company-a",
+        "role": "employee",
+    },
+    "secret-manager-token": {
+        "user_id": "manager-a",
+        "company_id": "company-a",
+        "role": "credit_manager",
+    },
+    "secret-owner-token": {
+        "user_id": "product-owner",
+        "company_id": "platform",
+        "role": "product_owner",
+    },
+}
+
+
+def _agent_handler(request: httpx.Request) -> httpx.Response:
+    authorization = request.headers.get("authorization", "")
+    token = authorization.removeprefix("Bearer ")
+    identity = IDENTITIES.get(token)
+    if identity is None:
+        return httpx.Response(401, json={"detail": "raw authentication failure"})
+
+    path = request.url.path
+    role = identity["role"]
+    if path == "/me":
+        return httpx.Response(200, json=identity)
+    if path == "/admin/companies" and request.method == "GET":
+        if role != "product_owner":
+            return httpx.Response(403, json={"detail": "/private/internal/path"})
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "id": "company-a",
+                    "name": "Company A <script>alert(1)</script>",
+                    "credit_pool": 100,
+                }
+            ],
+        )
+    if path == "/admin/companies" and request.method == "POST":
+        if role != "product_owner":
+            return httpx.Response(403, json={"detail": "raw permission details"})
+        return httpx.Response(
+            200,
+            json={"id": "company-new", "name": "New Company", "credit_pool": 0},
+        )
+    if path.startswith("/admin/companies/") and path.endswith("/credits"):
+        if role != "product_owner":
+            return httpx.Response(403, json={"detail": "raw permission details"})
+        return httpx.Response(200, json={"type": "given"})
+    if path == "/credits/pool":
+        return httpx.Response(
+            200,
+            json=[{"id": "company-a", "name": "Company A", "credit_pool": 100}],
+        )
+    if path == "/company/employees":
+        if role not in {"credit_manager", "product_owner"}:
+            return httpx.Response(403, json={"detail": "raw permission details"})
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "id": "employee-a1",
+                    "name": "Employee A One",
+                    "role": "employee",
+                    "credit_balance": 10,
+                }
+            ],
+        )
+    if path == "/credits/me":
+        return httpx.Response(
+            200,
+            json={
+                "user_id": identity["user_id"],
+                "company_id": identity["company_id"],
+                "balance": 10,
+            },
+        )
+    if path == "/credits/ledger":
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "id": "move-1",
+                    "time": "2026-11-30T10:00:00Z",
+                    "type": "assigned",
+                    "company_id": identity["company_id"],
+                    "user_id": identity["user_id"],
+                    "amount": 5,
+                    "balance_after": 10,
+                    "request_id": "request-1",
+                }
+            ],
+        )
+    if path == "/credits/assign":
+        if role != "credit_manager":
+            return httpx.Response(403, json={"detail": "raw permission details"})
+        return httpx.Response(200, json={"type": "assigned"})
+    if path == "/policies" and request.method == "GET":
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "id": "11111111-1111-1111-1111-111111111111",
+                    "name": "Annual leave",
+                    "version": 1,
+                    "status": "active",
+                    "uploaded_by": "manager-a",
+                    "created_at": "2026-11-30T10:00:00Z",
+                }
+            ],
+        )
+    if path == "/chat/ask" and request.method == "POST":
+        question = request.content.decode()
+        if "no-match" in question:
+            return httpx.Response(200, json={"answer": "I don't know. Please ask your policy owner.", "sources": []})
+        if "no-credits" in question:
+            return httpx.Response(409, json={"detail": "internal balance data"})
+        return httpx.Response(200, json={
+            "answer": "Employees receive 20 days <script>alert(1)</script>.",
+            "sources": [{"policy_name": "Leave <script>alert(1)</script>", "version": 2, "page_number": 3}],
+        })
+    return httpx.Response(404, json={"detail": "raw internal route detail"})
+
+
+def _app():
+    settings = DashboardSettings(
+        agent_api_url="http://agent.test",
+        dashboard_session_secret="test-secret-with-more-than-24-characters",
+        dashboard_cookie_secure=False,
+    )
+    return create_app(settings, agent_transport=httpx.MockTransport(_agent_handler))
+
+
+def _run(flow: Callable[[httpx.AsyncClient], Awaitable[None]]) -> None:
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=_app(), raise_app_exceptions=False)
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://dashboard.test",
+        ) as client:
+            await flow(client)
+
+    asyncio.run(run())
+
+
+def _csrf(response: httpx.Response) -> str:
+    match = re.search(r'name="csrf_token" value="([^"]+)"', response.text)
+    assert match is not None
+    return match.group(1)
+
+
+async def _login(client: httpx.AsyncClient, token: str) -> httpx.Response:
+    login_page = await client.get("/login")
+    return await client.post(
+        "/login",
+        data={"token": token, "csrf_token": _csrf(login_page)},
+        follow_redirects=False,
+    )
+
+
+def test_login_uses_http_only_cookie_and_bad_token_is_refused() -> None:
+    async def valid_login(client: httpx.AsyncClient) -> None:
+        response = await _login(client, "secret-employee-token")
+        assert response.status_code == 303
+        assert "httponly" in response.headers["set-cookie"].lower()
+        assert "secret-employee-token" not in response.text
+    _run(valid_login)
+
+    async def invalid_login(client: httpx.AsyncClient) -> None:
+        login_page = await client.get("/login")
+        response = await client.post(
+            "/login",
+            data={"token": "bad-token", "csrf_token": _csrf(login_page)},
+        )
+        assert response.status_code == 401
+        assert "development token was refused" in response.text.lower()
+        assert "bad-token" not in response.text
+        assert "raw authentication failure" not in response.text
+    _run(invalid_login)
+
+
+def test_login_reports_identity_service_outage() -> None:
+    settings = DashboardSettings(
+        agent_api_url="http://agent.test",
+        dashboard_session_secret="test-secret-with-more-than-24-characters",
+        dashboard_cookie_secure=False,
+    )
+    app = create_app(
+        settings,
+        agent_transport=httpx.MockTransport(
+            lambda request: httpx.Response(503, json={"detail": "internal audit failure"})
+        ),
+    )
+
+    async def flow() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://dashboard.test",
+        ) as client:
+            response = await _login(client, "secret-employee-token")
+            assert response.status_code == 503
+            assert "service could not complete" in response.text.lower()
+            assert "token was refused" not in response.text.lower()
+            assert "internal audit failure" not in response.text
+
+    asyncio.run(flow())
+
+
+def test_employee_sees_only_employee_navigation_and_pages() -> None:
+    async def flow(client: httpx.AsyncClient) -> None:
+        await _login(client, "secret-employee-token")
+        home = await client.get("/")
+        assert home.status_code == 200
+        assert "My credits" in home.text
+        assert 'href="/companies"' not in home.text
+        assert "Chat" in home.text and "Admin settings" in home.text
+        assert (await client.get("/credits")).status_code == 200
+        policies = await client.get("/policies")
+        assert "Upload a draft" not in policies.text
+        assert "Download" not in policies.text
+        assert "View only" in policies.text
+        assert (await client.get("/companies")).status_code == 403
+    _run(flow)
+
+
+def test_credit_manager_sees_company_credit_and_policy_management_pages() -> None:
+    async def flow(client: httpx.AsyncClient) -> None:
+        await _login(client, "secret-manager-token")
+        home = await client.get("/")
+        assert "Company credits" in home.text
+        assert 'href="/companies"' not in home.text
+        credits = await client.get("/credits")
+        assert credits.status_code == 200
+        assert "Assign credits" in credits.text
+        assert "Employee A One" in credits.text
+        assert "Upload a draft" in (await client.get("/policies")).text
+        assert (await client.get("/companies")).status_code == 403
+    _run(flow)
+
+
+def test_product_owner_sees_company_and_policy_management_pages() -> None:
+    async def flow(client: httpx.AsyncClient) -> None:
+        await _login(client, "secret-owner-token")
+        home = await client.get("/")
+        assert 'href="/companies"' in home.text
+        assert 'href="/credits"' not in home.text
+        companies = await client.get("/companies")
+        assert companies.status_code == 200
+        assert "Register company" in companies.text
+        assert "Company A" in companies.text
+        assert "<script>alert(1)</script>" not in companies.text
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in companies.text
+        assert "Upload a draft" in (await client.get("/policies")).text
+        assert (await client.get("/credits")).status_code == 403
+    _run(flow)
+
+
+def test_token_never_appears_in_rendered_pages() -> None:
+    token = "secret-manager-token"
+    async def flow(client: httpx.AsyncClient) -> None:
+        await _login(client, token)
+        for path in ("/", "/credits", "/policies", "/chat", "/settings"):
+            response = await client.get(path)
+            assert response.status_code == 200
+            assert token not in response.text
+    _run(flow)
+
+
+def test_chat_page_and_grounded_reply() -> None:
+    async def flow(client: httpx.AsyncClient) -> None:
+        await _login(client, "secret-employee-token")
+        page = await client.get("/chat")
+        assert page.status_code == 200
+        assert "Coming soon" not in page.text.split('href="/chat"')[1].split("</a>")[0]
+        assert 'name="question"' in page.text
+        response = await client.post(
+            "/chat",
+            data={"question": "How much leave?", "csrf_token": _csrf(page)},
+        )
+        assert response.status_code == 200
+        assert "Employees receive 20 days" in response.text
+        assert "version 2" in response.text and "page 3" in response.text
+        assert "<script>alert(1)</script>" not in response.text
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in response.text
+
+        no_match = await client.post(
+            "/chat", data={"question": "no-match", "csrf_token": _csrf(page)},
+        )
+        assert "I don&#39;t know" in no_match.text
+        no_credits = await client.post(
+            "/chat", data={"question": "no-credits", "csrf_token": _csrf(page)},
+        )
+        assert no_credits.status_code == 409
+        assert "need more credits" in no_credits.text
+        assert "internal balance data" not in no_credits.text
+    _run(flow)
+
+
+def test_chat_requires_csrf_and_valid_question() -> None:
+    async def flow(client: httpx.AsyncClient) -> None:
+        await _login(client, "secret-employee-token")
+        page = await client.get("/chat")
+        invalid = await client.post(
+            "/chat", data={"question": "   ", "csrf_token": _csrf(page)},
+        )
+        assert invalid.status_code == 422
+        rejected = await client.post(
+            "/chat", data={"question": "leave", "csrf_token": "tampered"},
+        )
+        assert rejected.status_code == 403
+    _run(flow)
+
+
+def test_forbidden_action_and_bad_csrf_show_plain_errors() -> None:
+    async def flow(client: httpx.AsyncClient) -> None:
+        await _login(client, "secret-employee-token")
+        page = await client.get("/")
+        forbidden = await client.post(
+            "/credits/assign",
+            data={
+                "employee_id": "employee-a1",
+                "amount": "5",
+                "csrf_token": _csrf(page),
+            },
+        )
+        assert forbidden.status_code == 403
+        assert "do not have permission" in forbidden.text
+        assert "raw permission details" not in forbidden.text
+
+        csrf_failure = await client.post(
+            "/logout",
+            data={"csrf_token": "tampered"},
+        )
+        assert csrf_failure.status_code == 403
+        assert "form expired or was invalid" in csrf_failure.text
+    _run(flow)
