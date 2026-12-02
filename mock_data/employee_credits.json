@@ -11,7 +11,7 @@
     "name": "Employee A One",
     "company_id": "company-a",
     "role": "employee",
-    "balance": 8
+    "balance": 33
   },
   {
     "user_id": "employee-a2",
