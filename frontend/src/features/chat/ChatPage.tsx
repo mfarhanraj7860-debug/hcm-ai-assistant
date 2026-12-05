@@ -175,7 +175,9 @@ export function ChatPage() {
     try {
       const reply = await apiRequest<ChatAnswer>("/chat/ask", {
         method: "POST",
-        body: { question: clean, history } satisfies ChatQuestion,
+        body: (history.length
+          ? { question: clean, history }
+          : { question: clean }) satisfies ChatQuestion,
         signal: controller.signal,
         timeoutMs: 60_000,
       });

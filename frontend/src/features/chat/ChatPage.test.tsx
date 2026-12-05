@@ -37,6 +37,9 @@ describe("chat page", () => {
     expect(fetch).not.toHaveBeenCalled();
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(
+      JSON.parse(vi.mocked(fetch).mock.calls[0][1]?.body as string),
+    ).toEqual({ question: "Question" });
     expect(await screen.findByText("Recovered answer")).toBeInTheDocument();
   });
 
