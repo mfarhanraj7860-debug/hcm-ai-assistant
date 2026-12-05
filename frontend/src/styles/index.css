@@ -40,6 +40,8 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .app-alert-success { @apply rounded-xl border bg-green-50 p-4 text-success; border-color: #226e4e33; }
 .page-heading { @apply mb-6 text-2xl font-semibold tracking-tight; }
 .eyebrow { @apply mb-1 text-xs font-semibold uppercase tracking-[.16em] text-accent; }
+.status-badge { display: inline-block; padding: 3px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--ink); text-transform: capitalize; font-size: 12px; }
+.status-active { background: #e3f4e9; color: var(--success); }
 
 .app-shell { min-height: 100dvh; }
 .app-main { min-height: 100dvh; margin-left: 260px; padding: 32px clamp(20px, 4vw, 56px); }

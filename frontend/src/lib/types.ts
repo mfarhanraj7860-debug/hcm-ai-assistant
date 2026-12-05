@@ -21,3 +21,13 @@ export interface ChatAnswer {
   sources: ChatSource[]
   status?: string
 }
+
+export interface CreditBalance { user_id: string; company_id: string; balance: number }
+export interface CompanyPool { id: string; name: string; credit_pool: number }
+export interface CompanyEmployee { id: string; name: string; role: string; credit_balance: number }
+export interface CreditLedgerEntry { id: string; time: string; type: string; company_id: string; user_id: string; amount: number; balance_after: number }
+export interface AssignCreditsRequest { employee_id: string; amount: number }
+export interface RegisterEmployeeRequest { name: string }
+
+export interface Policy { id: string; name: string; version: number; status: string; uploaded_by: string; created_at: string }
+export interface PolicyUploadRequest { name: string; file: File }

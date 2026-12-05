@@ -12,6 +12,15 @@ type RequestOptions = {
   body?: object | FormData
   signal?: AbortSignal
   timeoutMs?: number
+  responseType?: 'json' | 'file'
+}
+
+export type DownloadedFile = { blob: Blob; filename: string }
+
+function responseFilename(header: string | null): string {
+  const encoded = header?.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+  if (encoded) { try { return decodeURIComponent(encoded) } catch { /* malformed name */ } }
+  return header?.match(/filename="?([^";]+)"?/i)?.[1] || 'policy-document'
 }
 
 function friendlyError(status: number, detail?: string): string {
@@ -48,6 +57,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       throw new ApiError(response.status, friendlyError(response.status, detail))
     }
     if (response.status === 204) return undefined as T
+    if (options.responseType === 'file') return { blob: await response.blob(), filename: responseFilename(response.headers.get('content-disposition')) } as T
     return await response.json() as T
   } catch (error) {
     if (error instanceof ApiError) throw error
