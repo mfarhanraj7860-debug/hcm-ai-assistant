@@ -43,6 +43,7 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 
 .app-shell { min-height: 100dvh; }
 .app-main { min-height: 100dvh; margin-left: 260px; padding: 32px clamp(20px, 4vw, 56px); }
+.app-main-chat { padding: 0; }
 .sidebar { position: fixed; z-index: 20; inset: 0 auto 0 0; display: flex; flex-direction: column; width: 260px; padding: 28px 16px 20px; background: var(--bg-app); border-right: 1px solid var(--border); }
 .sidebar-top { display: flex; justify-content: space-between; align-items: center; margin: 0 12px 32px; }
 .sidebar-brand { display: flex; align-items: center; gap: 12px; font-weight: 600; font-size: 17px; }
@@ -63,6 +64,7 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .mobile-bar, .drawer-close, .drawer-backdrop { display: none; }
 @media (max-width: 767px) {
   .app-main { margin-left: 0; min-height: calc(100dvh - 56px); padding: 24px 16px; }
+  .app-main-chat { padding: 0; }
   .mobile-bar { display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 16px; border-bottom: 1px solid var(--border); background: var(--bg-app); font-weight: 600; }
   .mobile-bar button, .drawer-close { border: 0; background: transparent; color: var(--accent); }
   .sidebar { transform: translateX(-100%); transition: transform .15s; max-width: 85vw; }

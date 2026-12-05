@@ -4,6 +4,7 @@ import { SidebarProvider } from './SidebarContext'
 import { allowedPages, pageTitles, type PagePath } from '../lib/roles'
 import { useAuth } from '../lib/auth'
 import { RoleSelectionPage } from '../features/roles/RoleSelectionPage'
+import { ChatPage } from '../features/chat/ChatPage'
 
 function Placeholder({ path }: { path: PagePath }) {
   return <h1 className="page-heading">{pageTitles[path]}</h1>
@@ -11,7 +12,7 @@ function Placeholder({ path }: { path: PagePath }) {
 
 export function App() {
   const { auth } = useAuth()
-  return <SidebarProvider><Routes><Route path="/" element={<RoleSelectionPage />} />{(Object.keys(pageTitles) as PagePath[]).map(path => <Route key={path} path={path} element={!auth ? <Navigate to="/" replace /> : <AppLayout role={auth.role}>{allowedPages[auth.role].includes(path) ? <Placeholder path={path} /> : <AccessDenied />}</AppLayout>} />)}<Route path="*" element={<Navigate to="/" replace />} /></Routes></SidebarProvider>
+  return <SidebarProvider><Routes><Route path="/" element={<RoleSelectionPage />} />{(Object.keys(pageTitles) as PagePath[]).map(path => <Route key={path} path={path} element={!auth ? <Navigate to="/" replace /> : <AppLayout role={auth.role} chat={path === '/chat'}>{allowedPages[auth.role].includes(path) ? path === '/chat' ? <ChatPage /> : <Placeholder path={path} /> : <AccessDenied />}</AppLayout>} />)}<Route path="*" element={<Navigate to="/" replace />} /></Routes></SidebarProvider>
 }
 
 function AccessDenied() {
