@@ -1,0 +1,36 @@
+# React + TypeScript Frontend: Codex Instructions
+
+## Local development
+
+From the repository root, start the existing services with `docker compose up -d --wait` (PostgreSQL, mock identity on 9000, JSON API on 8000, and the unchanged Jinja2 dashboard on 8080). Then run `cd frontend && npm install && npm run dev`. Open `http://127.0.0.1:5173`. `npm run build` produces static files in `frontend/dist`; serve that directory with a static host configured to return `index.html` for client routes. The backend's page-serving configuration has not been changed.
+
+The frontend uses relative API URLs by default (`VITE_API_BASE_URL=` in `.env.example`). Vite proxies those requests to port 8000 because port 8080 serves HTML at overlapping routes such as `GET /policies`. The JSON API therefore cannot be proxied through 8080 without changing the backend. Set `VITE_API_BASE_URL` only when a deployment supplies a same-origin API gateway or has configured CORS for the frontend origin.
+
+These files tell Codex how to build a new frontend for the HCM AI assistant. The backend runs at `http://127.0.0.1:8080` and the current pages are Jinja2 templates.
+
+## Read in this order
+1. `01_PROJECT_SETUP.md`: tools, folders, and how the app talks to the backend.
+2. `02_DESIGN_SYSTEM.md`: colors, fonts, and spacing, based on `reference/sidebar_reference.png`.
+3. `03_LAYOUT_AND_NAVIGATION.md`: the left sidebar with one "AI Assistant" tab that opens sub tabs.
+4. `04_ROLE_SELECTION_AND_AUTH.md`: manual role picker now, real HCM tokens later. No login or sign-up pages.
+5. `05_CHAT_PAGE.md`: the new Claude/ChatGPT-style chat page.
+6. `06_EXISTING_PAGES.md`: My Credits, Policies, and Admin Settings stay as they are today.
+7. `07_API_AND_STATE.md`: API client, error handling, and state.
+8. `08_QA_AND_DONE.md`: tests, checks, and the final report.
+
+## Golden rules (apply to every file)
+- **Review first, build second.** Before writing any code, open the running app at `http://127.0.0.1:8080` and read the Jinja2 templates and backend routes. Copy what exists. Do not invent features, fields, or permissions.
+- **Do not create login or sign-up pages.** The system will later be integrated into the real HCM, which sends bearer tokens and authorization.
+- **Keep the existing backend API unchanged.** Only add new endpoints if something is truly missing, and report it.
+- **Keep the old Jinja2 pages working** until the new frontend is approved.
+- **Keep changes small and reviewable.** Commit after each numbered step.
+- **The same URLs must work:** `/credits`, `/policies`, `/chat`, `/settings`.
+
+## Folder layout
+```
+frontend/
+  README.md
+  reference/sidebar_reference.png
+  instructions/        (these .md files)
+  src/                 (React + TypeScript app, created by Codex)
+```
