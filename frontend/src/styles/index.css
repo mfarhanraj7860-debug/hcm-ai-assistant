@@ -1,3 +1,42 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+:root {
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  font-size: 15px;
+  color: var(--ink);
+  background: var(--bg-app);
+  --bg-app: #fdf7ec;
+  --surface: #fff;
+  --ink: #1f1b2d;
+  --ink-muted: #5b5668;
+  --accent: #7042a9;
+  --accent-soft: #efe7f8;
+  --border: #e8e0d0;
+  --danger: #b6291e;
+  --success: #226e4e;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; }
+button, input, textarea, select { font: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: .55; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+::selection { background: var(--accent-soft); }
+
+.app-card { @apply rounded-2xl bg-surface p-6 shadow-soft; }
+.app-button { @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2 font-medium text-white transition-colors duration-150 hover:bg-[#60338f] disabled:hover:bg-accent; }
+.app-button-secondary { @apply border border-border bg-surface text-ink hover:bg-accent-soft disabled:hover:bg-surface; }
+.app-field { @apply w-full rounded-xl border border-border bg-surface px-3 py-2 text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none focus:ring-2; }
+.app-field:focus { --tw-ring-color: #7042a933; }
+.app-label { @apply mb-2 block text-sm font-medium text-ink; }
+.app-table-wrap { @apply w-full overflow-x-auto; }
+.app-table { @apply min-w-full border-collapse text-left text-sm; }
+.app-table th { @apply whitespace-nowrap border-b border-border px-3 py-3 font-semibold text-ink-muted; }
+.app-table td { @apply border-b border-border px-3 py-3 align-top; }
+.app-alert-error { @apply rounded-xl border bg-red-50 p-4 text-danger; border-color: #b6291e33; }
+.app-alert-success { @apply rounded-xl border bg-green-50 p-4 text-success; border-color: #226e4e33; }
+.page-heading { @apply mb-6 text-2xl font-semibold tracking-tight; }
+.eyebrow { @apply mb-1 text-xs font-semibold uppercase tracking-[.16em] text-accent; }
