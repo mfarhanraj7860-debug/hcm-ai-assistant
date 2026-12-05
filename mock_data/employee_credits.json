@@ -11,7 +11,7 @@
     "name": "Employee A One",
     "company_id": "company-a",
     "role": "employee",
-    "balance": 33
+    "balance": 23
   },
   {
     "user_id": "employee-a2",
@@ -53,7 +53,7 @@
     "name": "Farhan",
     "company_id": "company-27fdbacd-e9fb-47bb-a3d1-4e55bef589c1",
     "role": "employee",
-    "balance": 982
+    "balance": 980
   },
   {
     "user_id": "employee-51ec8d18-80b1-45f7-8092-36fffe4e909c",
@@ -61,5 +61,40 @@
     "company_id": "company-27fdbacd-e9fb-47bb-a3d1-4e55bef589c1",
     "role": "employee",
     "balance": 0
+  },
+  {
+    "user_id": "employee-d49987bc-ebf6-4e87-b1e2-e2bc4fdc5c2e",
+    "name": "Salman",
+    "company_id": "company-27fdbacd-e9fb-47bb-a3d1-4e55bef589c1",
+    "role": "employee",
+    "balance": 0
+  },
+  {
+    "user_id": "employee-a36ca661-85b3-430d-beb3-6e78e500b5d8",
+    "name": "Kamran",
+    "company_id": "company-27fdbacd-e9fb-47bb-a3d1-4e55bef589c1",
+    "role": "employee",
+    "balance": 0
+  },
+  {
+    "user_id": "employee-27d5c044-1a63-43d9-801d-77d892e11c60",
+    "name": "Abdullah",
+    "company_id": "company-27fdbacd-e9fb-47bb-a3d1-4e55bef589c1",
+    "role": "employee",
+    "balance": 0
+  },
+  {
+    "user_id": "employee-9af75cc2-9498-4046-be61-640653f6e41d",
+    "name": "Aslam",
+    "company_id": "company-27fdbacd-e9fb-47bb-a3d1-4e55bef589c1",
+    "role": "employee",
+    "balance": 0
+  },
+  {
+    "user_id": "employee-69ced767-6835-4157-935b-95f7717cfabd",
+    "name": "kaleem",
+    "company_id": "company-27fdbacd-e9fb-47bb-a3d1-4e55bef589c1",
+    "role": "employee",
+    "balance": 10
   }
 ]
