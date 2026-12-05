@@ -19,8 +19,8 @@ export type DownloadedFile = { blob: Blob; filename: string }
 
 function responseFilename(header: string | null): string {
   const encoded = header?.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
-  if (encoded) { try { return decodeURIComponent(encoded) } catch { /* malformed name */ } }
-  return header?.match(/filename="?([^";]+)"?/i)?.[1] || 'policy-document'
+  if (encoded) { try { return decodeURIComponent(encoded).split(/[\\/]/).pop() || 'policy-document' } catch { /* malformed name */ } }
+  return header?.match(/filename="?([^";]+)"?/i)?.[1]?.split(/[\\/]/).pop() || 'policy-document'
 }
 
 function friendlyError(status: number, detail?: string): string {
@@ -44,7 +44,8 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   const timeout = window.setTimeout(() => { timedOut = true; controller.abort() }, options.timeoutMs ?? 20_000)
   const isForm = options.body instanceof FormData
   try {
-    const response = await fetch(`${import.meta.env.VITE_API_BASE_URL || ''}${path}`, {
+    const base = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
+    const response = await fetch(`${base}${path}`, {
       method: options.method ?? 'GET',
       headers: { Authorization: `Bearer ${getRequestToken(auth)}`, ...(options.body && !isForm ? { 'Content-Type': 'application/json' } : {}) },
       body: options.body ? (isForm ? options.body as FormData : JSON.stringify(options.body)) : undefined,

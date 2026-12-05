@@ -8,7 +8,7 @@ export type CreditsData = { ledger: CreditLedgerEntry[]; balance?: CreditBalance
 export function useCredits(role: Role) {
   const [data, setData] = useState<CreditsData | null>(null)
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<ApiError | null>(null)
 
   const reload = useCallback(async () => {
     setLoading(true)
@@ -28,7 +28,7 @@ export function useCredits(role: Role) {
         ])
         setData({ ledger, balance })
       }
-    } catch (failure) { setError(failure instanceof ApiError ? failure.message : 'Credits could not be loaded.') }
+    } catch (failure) { setError(failure instanceof ApiError ? failure : new ApiError(0, 'Credits could not be loaded.')) }
     finally { setLoading(false) }
   }, [role])
 

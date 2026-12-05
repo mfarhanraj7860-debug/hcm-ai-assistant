@@ -1,6 +1,6 @@
 import type { ChatHistoryMessage, ChatSource } from '../../lib/types'
 
-export type Message = { id: string; role: 'user' | 'assistant' | 'error'; content: string; sources?: ChatSource[]; question?: string }
+export type Message = { id: string; role: 'user' | 'assistant' | 'error'; content: string; sources?: ChatSource[]; question?: string; status?: number }
 
 export function readMessages(key: string): Message[] {
   try {

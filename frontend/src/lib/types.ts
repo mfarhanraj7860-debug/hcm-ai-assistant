@@ -31,3 +31,4 @@ export interface RegisterEmployeeRequest { name: string }
 
 export interface Policy { id: string; name: string; version: number; status: string; uploaded_by: string; created_at: string }
 export interface PolicyUploadRequest { name: string; file: File }
+export interface Identity { user_id: string; company_id: string; role: 'employee' | 'credit_manager' | 'product_owner' }
