@@ -1,34 +1,74 @@
 export interface ChatHistoryMessage {
-  role: 'user' | 'assistant'
-  content: string
+  role: "user" | "assistant";
+  content: string;
 }
 
 export interface ChatQuestion {
-  question: string
-  history?: ChatHistoryMessage[]
+  question: string;
+  history?: ChatHistoryMessage[];
 }
 
 export interface ChatSource {
-  policy_name: string
-  version: number
-  page_number: number | null
-  policy_id?: string
-  section?: string
+  policy_name: string;
+  version: number;
+  page_number: number | null;
+  policy_id?: string;
+  section?: string;
 }
 
 export interface ChatAnswer {
-  answer: string
-  sources: ChatSource[]
-  status?: string
+  answer: string;
+  sources: ChatSource[];
+  status?: string;
 }
 
-export interface CreditBalance { user_id: string; company_id: string; balance: number }
-export interface CompanyPool { id: string; name: string; credit_pool: number }
-export interface CompanyEmployee { id: string; name: string; role: string; credit_balance: number }
-export interface CreditLedgerEntry { id: string; time: string; type: string; company_id: string; user_id: string; amount: number; balance_after: number }
-export interface AssignCreditsRequest { employee_id: string; amount: number }
-export interface RegisterEmployeeRequest { name: string }
+export interface CreditBalance {
+  user_id: string;
+  company_id: string;
+  balance: number;
+}
+export interface CompanyPool {
+  id: string;
+  name: string;
+  credit_pool: number;
+}
+export interface CompanyEmployee {
+  id: string;
+  name: string;
+  role: string;
+  credit_balance: number;
+}
+export interface CreditLedgerEntry {
+  id: string;
+  time: string;
+  type: string;
+  company_id: string;
+  user_id: string;
+  amount: number;
+  balance_after: number;
+}
+export interface AssignCreditsRequest {
+  employee_id: string;
+  amount: number;
+}
+export interface RegisterEmployeeRequest {
+  name: string;
+}
 
-export interface Policy { id: string; name: string; version: number; status: string; uploaded_by: string; created_at: string }
-export interface PolicyUploadRequest { name: string; file: File }
-export interface Identity { user_id: string; company_id: string; role: 'employee' | 'credit_manager' | 'product_owner' }
+export interface Policy {
+  id: string;
+  name: string;
+  version: number;
+  status: string;
+  uploaded_by: string;
+  created_at: string;
+}
+export interface PolicyUploadRequest {
+  name: string;
+  file: File;
+}
+export interface Identity {
+  user_id: string;
+  company_id: string;
+  role: "employee" | "credit_manager" | "product_owner";
+}
