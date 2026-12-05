@@ -72,3 +72,14 @@ export interface Identity {
   company_id: string;
   role: "employee" | "credit_manager" | "product_owner";
 }
+
+export interface DevelopmentCompany {
+  id: string;
+  name: string;
+}
+
+export interface DevelopmentEmployee {
+  id: string;
+  name: string;
+  company_id: string;
+}

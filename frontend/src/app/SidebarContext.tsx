@@ -24,7 +24,8 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
   );
   useEffect(() => {
     if (pathname === "/") setExpanded(false);
-  }, [pathname]);
+    else if (auth && pathname in pageTitles) setExpanded(true);
+  }, [pathname, auth]);
   return (
     <SidebarContext.Provider value={{ expanded, setExpanded }}>
       {children}

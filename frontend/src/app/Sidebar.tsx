@@ -10,12 +10,8 @@ import {
   X,
 } from "lucide-react";
 import { Link, NavLink } from "react-router-dom";
-import {
-  allowedPages,
-  roleLabels,
-  type PagePath,
-  type Role,
-} from "../lib/roles";
+import { useAuth } from "../lib/auth";
+import { allowedPages, roleLabels, type PagePath } from "../lib/roles";
 import { useSidebar } from "./SidebarContext";
 
 const items = [
@@ -25,7 +21,8 @@ const items = [
   { path: "/settings", title: "Admin Settings", Icon: Settings },
 ] as const;
 
-export function Sidebar({ role }: { role: Role }) {
+export function Sidebar() {
+  const { auth, clear } = useAuth();
   const { expanded, setExpanded } = useSidebar();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [mobile, setMobile] = useState(
@@ -55,6 +52,9 @@ export function Sidebar({ role }: { role: Role }) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [setExpanded]);
+
+  if (!auth) return null;
+  const role = auth.role;
 
   return (
     <>
@@ -138,7 +138,15 @@ export function Sidebar({ role }: { role: Role }) {
         </div>
         <div className="sidebar-footer">
           <span className="sidebar-role">{roleLabels[role]}</span>
-          <Link to="/" onClick={() => setDrawerOpen(false)}>
+          <span>Company: {auth?.companyName || auth?.companyId || "—"}</span>
+          <span>Employee: {auth?.employeeName || auth?.employeeId || "—"}</span>
+          <Link
+            to="/"
+            onClick={() => {
+              clear();
+              setDrawerOpen(false);
+            }}
+          >
             Switch role
           </Link>
         </div>

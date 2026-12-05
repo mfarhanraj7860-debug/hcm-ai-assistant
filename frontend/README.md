@@ -8,7 +8,7 @@ The frontend uses `/api` as its relative API gateway when `VITE_API_BASE_URL=` i
 
 ## HCM integration
 
-The host HCM should provide its verified role and bearer token to `AuthProvider` through its `initialAuth` prop. The handoff method (host application, URL handoff, or message passing) needs agreement with the HCM team. The token remains in memory and is never written to browser storage. Today's role cards select public mock development identities only; they are not a production authentication method.
+The host HCM should provide its verified role and bearer token to `AuthProvider` through its `initialAuth` prop. The handoff method (host application, URL handoff, or message passing) needs agreement with the HCM team. The token remains in memory and is never written to browser storage. Today's role cards select public mock development identities only; they are not a production authentication method. Credit managers choose a company; employees choose a company and registered employee. Product owners skip both selectors. The selectors use the mock-only `/dev/companies` and `/dev/employees` endpoints, so they require the backend's mock data mode. Only the selection metadata is kept in session storage; the API client constructs the existing development bearer token from it.
 
 These files tell Codex how to build a new frontend for the HCM AI assistant. The backend runs at `http://127.0.0.1:8080` and the current pages are Jinja2 templates.
 

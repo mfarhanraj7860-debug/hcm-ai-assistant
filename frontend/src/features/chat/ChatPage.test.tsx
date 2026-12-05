@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { AuthProvider, setManualRole } from "../../lib/auth";
+import { AuthProvider, setManualIdentity } from "../../lib/auth";
 import { ChatPage } from "./ChatPage";
 
 const answer = { answer: "Recovered answer", sources: [] };
@@ -24,7 +24,11 @@ function showChat() {
 
 describe("chat page", () => {
   beforeEach(() => {
-    setManualRole("employee");
+    setManualIdentity({
+      role: "employee",
+      companyId: "company-a",
+      employeeId: "employee-a1",
+    });
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response()));
   });
 
@@ -70,7 +74,10 @@ describe("chat page", () => {
       role: index % 2 ? "assistant" : "user",
       content: index === 5 ? "x".repeat(600) : `message-${index}`,
     }));
-    sessionStorage.setItem("hcm-chat-employee", JSON.stringify(seeded));
+    sessionStorage.setItem(
+      "hcm-chat-employee-company-a-employee-a1",
+      JSON.stringify(seeded),
+    );
     showChat();
     fireEvent.change(screen.getByRole("textbox", { name: "Ask a question" }), {
       target: { value: "Follow up" },
@@ -84,5 +91,26 @@ describe("chat page", () => {
     expect(body.history).toHaveLength(4);
     expect(body.history[0].content).toBe("message-2");
     expect(body.history[3].content).toHaveLength(500);
+  });
+
+  it("does not show another employee's saved conversation", () => {
+    sessionStorage.setItem(
+      "hcm-chat-employee-company-a-employee-a1",
+      JSON.stringify([
+        { id: "old", role: "user", content: "Employee A private question" },
+      ]),
+    );
+    setManualIdentity({
+      role: "employee",
+      companyId: "company-b",
+      employeeId: "employee-b1",
+    });
+    showChat();
+    expect(
+      screen.queryByText("Employee A private question"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: /How can I help/ }),
+    ).toBeInTheDocument();
   });
 });

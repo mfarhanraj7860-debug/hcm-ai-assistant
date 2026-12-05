@@ -11,7 +11,7 @@ function show(role: Role, route = "/") {
     <MemoryRouter initialEntries={[route]}>
       <AuthProvider initialAuth={{ role }}>
         <SidebarProvider>
-          <Sidebar role={role} />
+          <Sidebar />
         </SidebarProvider>
       </AuthProvider>
     </MemoryRouter>,

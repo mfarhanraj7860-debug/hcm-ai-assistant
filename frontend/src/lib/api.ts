@@ -1,4 +1,5 @@
-import { getAuthContext, getRequestToken } from "./auth";
+import { getAuthContext, getRequestToken, type AuthContext } from "./auth";
+import type { Identity } from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -58,6 +59,27 @@ export async function apiRequest<T>(
 ): Promise<T> {
   const auth = getAuthContext();
   if (!auth) throw new ApiError(401, friendlyError(401));
+  return requestWithToken<T>(path, getRequestToken(auth), options);
+}
+
+// The old development form loads these mock-only lists with the credit-manager fixture.
+export function developmentChoices<T>(
+  path: "/dev/companies" | "/dev/employees",
+): Promise<T> {
+  return requestWithToken<T>(path, "credit-manager");
+}
+
+export function verifyManualIdentity(
+  selection: AuthContext,
+): Promise<Identity> {
+  return requestWithToken("/me", getRequestToken(selection));
+}
+
+async function requestWithToken<T>(
+  path: string,
+  token: string,
+  options: RequestOptions = {},
+): Promise<T> {
   const controller = new AbortController();
   let timedOut = false;
   const onAbort = () => controller.abort();
@@ -75,7 +97,7 @@ export async function apiRequest<T>(
     const response = await fetch(`${base}${path}`, {
       method: options.method ?? "GET",
       headers: {
-        Authorization: `Bearer ${getRequestToken(auth)}`,
+        Authorization: `Bearer ${token}`,
         ...(options.body && !isForm
           ? { "Content-Type": "application/json" }
           : {}),

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { apiRequest } from "./api";
-import { AuthProvider, setManualRole } from "./auth";
+import { AuthProvider, setManualIdentity } from "./auth";
 import { render } from "@testing-library/react";
 
 function okResponse() {
@@ -31,7 +31,7 @@ describe("API authentication", () => {
   });
 
   it("uses the mock role token instead of an absent HCM token", async () => {
-    setManualRole("employee");
+    setManualIdentity({ role: "employee" });
     await apiRequest("/me");
     expect(vi.mocked(fetch).mock.calls[0][1]?.headers).toMatchObject({
       Authorization: "Bearer employee",

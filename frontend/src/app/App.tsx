@@ -30,7 +30,7 @@ export function App() {
               !auth ? (
                 <Navigate to="/" replace />
               ) : (
-                <AppLayout role={auth.role} chat={path === "/chat"}>
+                <AppLayout chat={path === "/chat"}>
                   {allowedPages[auth.role].includes(path) ? (
                     pages[path]
                   ) : (

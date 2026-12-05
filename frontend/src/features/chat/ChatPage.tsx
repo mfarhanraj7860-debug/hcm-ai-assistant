@@ -122,7 +122,7 @@ function SourceChips({ sources }: { sources?: ChatSource[] }) {
 
 export function ChatPage() {
   const { auth } = useAuth();
-  const storageKey = `hcm-chat-${auth?.role ?? "unknown"}`;
+  const storageKey = `hcm-chat-${auth?.role ?? "unknown"}-${auth?.companyId ?? "unknown"}-${auth?.employeeId ?? "none"}`;
   const [messages, setMessages] = useState<Message[]>(() =>
     readMessages(storageKey),
   );
