@@ -6,6 +6,10 @@ From the repository root, start the existing services with `docker compose up -d
 
 The frontend uses relative API URLs by default (`VITE_API_BASE_URL=` in `.env.example`). Vite proxies those requests to port 8000 because port 8080 serves HTML at overlapping routes such as `GET /policies`. The JSON API therefore cannot be proxied through 8080 without changing the backend. Set `VITE_API_BASE_URL` only when a deployment supplies a same-origin API gateway or has configured CORS for the frontend origin.
 
+## HCM integration
+
+The host HCM should provide its verified role and bearer token to `AuthProvider` through its `initialAuth` prop. The handoff method (host application, URL handoff, or message passing) needs agreement with the HCM team. The token remains in memory and is never written to browser storage. Today's role cards select public mock development identities only; they are not a production authentication method.
+
 These files tell Codex how to build a new frontend for the HCM AI assistant. The backend runs at `http://127.0.0.1:8080` and the current pages are Jinja2 templates.
 
 ## Read in this order

@@ -1,12 +1,20 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { AppLayout } from './AppLayout'
 import { SidebarProvider } from './SidebarContext'
-import { pageTitles, type PagePath } from '../lib/roles'
+import { allowedPages, pageTitles, type PagePath } from '../lib/roles'
+import { useAuth } from '../lib/auth'
+import { RoleSelectionPage } from '../features/roles/RoleSelectionPage'
 
 function Placeholder({ path }: { path: PagePath }) {
   return <h1 className="page-heading">{pageTitles[path]}</h1>
 }
 
 export function App() {
-  return <SidebarProvider><Routes><Route path="/" element={<Navigate to="/chat" replace />} />{(Object.keys(pageTitles) as PagePath[]).map(path => <Route key={path} path={path} element={<AppLayout role="employee"><Placeholder path={path} /></AppLayout>} />)}<Route path="*" element={<Navigate to="/chat" replace />} /></Routes></SidebarProvider>
+  const { auth } = useAuth()
+  return <SidebarProvider><Routes><Route path="/" element={<RoleSelectionPage />} />{(Object.keys(pageTitles) as PagePath[]).map(path => <Route key={path} path={path} element={!auth ? <Navigate to="/" replace /> : <AppLayout role={auth.role}>{allowedPages[auth.role].includes(path) ? <Placeholder path={path} /> : <AccessDenied />}</AppLayout>} />)}<Route path="*" element={<Navigate to="/" replace />} /></Routes></SidebarProvider>
+}
+
+function AccessDenied() {
+  const { clear } = useAuth()
+  return <div className="mx-auto max-w-lg py-20"><h1 className="page-heading">You do not have access to this page</h1><p className="mb-6 text-ink-muted">Choose a role with access to continue.</p><button type="button" className="app-button" onClick={() => { clear(); window.location.assign('/') }}>Switch role</button></div>
 }
