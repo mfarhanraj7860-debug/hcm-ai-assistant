@@ -4,7 +4,7 @@
 
 From the repository root, start the existing services with `docker compose up -d --wait` (PostgreSQL, mock identity on 9000, JSON API on 8000, and the unchanged Jinja2 dashboard on 8080). Then run `cd frontend && npm install && npm run dev`. Open `http://127.0.0.1:5173`. `npm run build` produces static files in `frontend/dist`; serve that directory with a static host configured to return `index.html` for client routes. The backend's page-serving configuration has not been changed.
 
-The frontend uses relative API URLs by default (`VITE_API_BASE_URL=` in `.env.example`). Vite proxies those requests to port 8000 because port 8080 serves HTML at overlapping routes such as `GET /policies`. The JSON API therefore cannot be proxied through 8080 without changing the backend. Set `VITE_API_BASE_URL` only when a deployment supplies a same-origin API gateway or has configured CORS for the frontend origin.
+The frontend uses `/api` as its relative API gateway when `VITE_API_BASE_URL=` is empty. Vite removes that frontend-only prefix and forwards the original API paths to port 8000. Port 8080 serves HTML at overlapping routes such as `GET /policies`, so it cannot proxy these JSON calls without changing the backend. For a separate deployment, provide the same `/api` gateway or set `VITE_API_BASE_URL` to an API origin with CORS configured for the frontend.
 
 ## HCM integration
 

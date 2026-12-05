@@ -1,8 +1,8 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// The JSON API is on 8000. Port 8080 serves the existing HTML pages, including
-// conflicting paths such as GET /policies, so it cannot proxy these API calls.
+// The JSON API is on 8000. Keep /api as a frontend-only prefix so direct
+// browser navigation to /policies and the other React routes reaches Vite.
 const apiTarget = "http://127.0.0.1:8000";
 
 export default defineConfig({
@@ -10,12 +10,11 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      "/me": apiTarget,
-      "/chat/ask": apiTarget,
-      "/credits/": apiTarget,
-      "/company/": apiTarget,
-      "/policies": apiTarget,
-      "/dev/": apiTarget,
+      "/api": {
+        target: apiTarget,
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api/, ""),
+      },
     },
   },
 });

@@ -24,7 +24,7 @@ Added `frontend/package.json`, lockfile, Vite/TypeScript/Tailwind/PostCSS/ESLint
 - The old app starts at `/login` with a fake-token password field and redirects to its Overview page. The new frontend starts at `/` with role cards and lands on `/chat`, per the new brief. No login, sign-up, registration, or password page exists in the React app.
 - The old dashboard has separate Overview and Product Owner Companies pages. The specified React navigation contains only Credits, Policies, Chat, and Admin Settings; company registration and pool funding remain available in the old dashboard.
 - Admin Settings is only a placeholder in the old app and is visible to all three roles. The React page preserves that. It has no data-loading, empty, or API-error state because there is no settings API or form.
-- The API is on port 8000; port 8080 serves HTML at overlapping paths. Vite therefore proxies JSON requests to 8000, despite the setup instruction proposing 8080. No API route or response shape was changed.
+- The API is on port 8000; port 8080 serves HTML at overlapping paths. Vite sends frontend requests through `/api`, removes that prefix, and proxies the unchanged JSON paths to 8000. This keeps direct React page loads working despite the setup instruction proposing 8080. No API route or response shape was changed.
 - The backend supports the last four history messages, truncated to 500 characters, so follow-ups use it. It has no streaming or feedback endpoint; the new chat displays complete answers and omits thumbs controls. Streaming would require a stream-capable endpoint; thumbs controls would require a feedback endpoint and response contract.
 - The role picker uses the public mock identity tokens as bearer headers because the JSON API requires them. A real HCM token replaces the mock value in memory. No token is written to localStorage or sessionStorage; only the selected role and chat messages are stored in sessionStorage.
 
@@ -47,6 +47,7 @@ Added `frontend/package.json`, lockfile, Vite/TypeScript/Tailwind/PostCSS/ESLint
 | Chat layout and actions | Centered composer/chips before first message, bottom composer afterward. Enter, Stop, Retry, Copy, and New chat worked in the browser; Shift+Enter and disabled-empty Send passed component tests. |
 | Required questions | Both probation phrasings returned the backend's “could not find” answer **without sources**. Policy-count question returned two policies with source chips. An annual-leave question returned 20 days with a page-1 source; “what about sick leave?” returned 10 days with a page-1 source. The probation result needs policy content/retrieval investigation in the backend. |
 | Existing pages | Employee Credits, Policies, and Settings content matched the old dashboard in side-by-side browser review. Manager credits showed pool, register/assign forms, employees, and ledger; Manager and Product Owner policies showed upload/manage controls. Old Manager/Product Owner sessions were not switched during this review, so their live old-page comparisons remain unverified; route/template behavior was checked in source. No upload, activate, register, or credit assignment was submitted in QA. |
+| Direct URLs | Fresh navigation to authenticated `/policies` and `/credits` loaded the React pages and their API data through the `/api` development proxy. |
 | Widths | At 375, 768, and 1440px, chat rendered without horizontal page overflow; the 375px drawer and both desktop layouts were visually inspected. |
 | Long conversation | 22 messages rendered in a 500px-high scroll container with 2123px scroll content; composer remained pinned below. |
 | Old dashboard | `http://127.0.0.1:8080/credits` still rendered after the frontend changes. |
@@ -55,7 +56,7 @@ Live policy questions charged a net 10 mock credits to `employee-a1` and appende
 
 ## Run together
 
-From the repository root, run `docker compose up -d --wait`. In a second terminal, run `cd frontend && npm install && npm run dev`, then open `http://127.0.0.1:5173`. The unchanged Jinja2 dashboard remains at `http://127.0.0.1:8080`. For a production build, run `cd frontend && npm run build` and serve `frontend/dist` with a fallback to `index.html` for client routes and a same-origin proxy to the JSON API.
+From the repository root, run `docker compose up -d --wait`. In a second terminal, run `cd frontend && npm install && npm run dev`, then open `http://127.0.0.1:5173`. The unchanged Jinja2 dashboard remains at `http://127.0.0.1:8080`. For a production build, run `cd frontend && npm run build` and serve `frontend/dist` with a fallback to `index.html` for client routes and a same-origin `/api` proxy that removes the prefix before forwarding to the JSON API.
 
 ## Open risks
 

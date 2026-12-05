@@ -68,7 +68,10 @@ export async function apiRequest<T>(
   }, options.timeoutMs ?? 20_000);
   const isForm = options.body instanceof FormData;
   try {
-    const base = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
+    const base = (import.meta.env.VITE_API_BASE_URL || "/api").replace(
+      /\/$/,
+      "",
+    );
     const response = await fetch(`${base}${path}`, {
       method: options.method ?? "GET",
       headers: {
