@@ -2,7 +2,7 @@
 {% block content %}
 <p class="eyebrow">Policy assistant</p>
 <h1>Chat</h1>
-<p class="lead">Ask about an active policy in your company. Each search uses credits and shows a concise answer with its source.</p>
+<p class="lead">Ask about an active policy in your company, or ask “Who am I?” Identity questions are free; policy searches use credits and show a concise answer with its source.</p>
 <section class="panel chat-panel" aria-label="Conversation">
   <div id="chat-messages" class="chat-messages" aria-live="polite">
     {% if question %}
@@ -11,7 +11,7 @@
     {% if reply %}
     <div class="chat-turn assistant-turn"><strong>Assistant</strong><p>{{ reply.answer }}</p>
       {% for source in reply.sources %}
-      <p class="chat-source">Source: {{ source.policy_name }}, version {{ source.version }}{% if source.page_number %}, page {{ source.page_number }}{% endif %}</p>
+      <p class="chat-source">Source: {% if source.policy_id %}{{ source.policy_id }} — {% endif %}{{ source.policy_name }}, version {{ source.version }}{% if source.page_number %}, page {{ source.page_number }}{% endif %}</p>
       {% endfor %}
     </div>
     {% endif %}
@@ -20,6 +20,11 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label for="chat-question">Your question</label>
     <textarea id="chat-question" name="question" rows="3" maxlength="2000" required placeholder="What does the leave policy say about annual leave?"></textarea>
+    <div class="chat-examples" aria-label="Example questions">
+      <button type="button" data-example="What is the probation period?">Probation period</button>
+      <button type="button" data-example="How many policies can I know through you?">Available policies</button>
+      <button type="button" data-example="How is daily salary calculated?">Daily salary</button>
+    </div>
     <button class="button" type="submit">Send</button>
   </form>
 </section>

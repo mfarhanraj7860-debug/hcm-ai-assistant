@@ -1,5 +1,6 @@
 """Business rules for company and employee credits."""
 
+import asyncio
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
@@ -12,6 +13,7 @@ from app.connectors.base import (
     EmployeeCreditRecord,
     LedgerEntry,
 )
+from app.credits.pricing import INTENT_COMPLEXITY, INTENT_MODULE
 
 
 class CreditError(RuntimeError):
@@ -60,9 +62,15 @@ async def give_company_credits(
         company = connector.get_company(company_id)
         if company is None:
             raise CreditNotFound(f"Company '{company_id}' was not found")
+        if company["credit_pool"] < 0:
+            raise CreditError("Company credit pool is invalid")
+        prior = _prior_movement(
+            connector, request_id, "given", company_id, product_owner.user_id, amount
+        )
+        if prior is not None:
+            return prior
 
         balance_after = company["credit_pool"] + amount
-        connector.save_company_pool(company_id, balance_after)
         entry = _ledger_entry(
             movement_type="given",
             company_id=company_id,
@@ -71,7 +79,12 @@ async def give_company_credits(
             balance_after=balance_after,
             request_id=request_id,
         )
-        connector.append_ledger_entry(entry)
+        connector.save_company_pool(company_id, balance_after)
+        try:
+            connector.append_ledger_entry(entry)
+        except Exception:
+            connector.save_company_pool(company_id, company["credit_pool"])
+            raise
 
     await _audit_move(product_owner, "give_company_credits", entry)
     return entry
@@ -105,13 +118,18 @@ async def assign_credits(
             )
         if company["id"] != employee["company_id"]:
             raise PermissionDenied("Employee does not belong to the manager's company")
+        if company["credit_pool"] < 0 or employee["balance"] < 0:
+            raise CreditError("Stored credit balance is invalid")
+        prior = _prior_movement(
+            connector, request_id, "assigned", company["id"], employee_id, amount
+        )
+        if prior is not None:
+            return prior
         if company["credit_pool"] < amount:
             raise InsufficientCredits("Company pool does not have enough credits")
 
         pool_after = company["credit_pool"] - amount
         employee_balance_after = employee["balance"] + amount
-        connector.save_company_pool(company["id"], pool_after)
-        connector.save_employee_balance(employee_id, employee_balance_after)
         entry = _ledger_entry(
             movement_type="assigned",
             company_id=company["id"],
@@ -120,7 +138,14 @@ async def assign_credits(
             balance_after=employee_balance_after,
             request_id=request_id,
         )
-        connector.append_ledger_entry(entry)
+        connector.save_company_pool(company["id"], pool_after)
+        try:
+            connector.save_employee_balance(employee_id, employee_balance_after)
+            connector.append_ledger_entry(entry)
+        except Exception:
+            connector.save_employee_balance(employee_id, employee["balance"])
+            connector.save_company_pool(company["id"], company["credit_pool"])
+            raise
 
     await _audit_move(credit_manager, "assign_credits", entry)
     return entry
@@ -131,7 +156,7 @@ def check_balance(user: Identity, price_level: str) -> bool:
 
     connector = get_credit_connector()
     price = _price(connector, price_level)
-    employee = _own_balance(connector, user)
+    employee = _spendable_balance(connector, user)
     return employee["balance"] >= price
 
 
@@ -142,15 +167,38 @@ async def charge(
     *,
     request_id: UUID | None = None,
 ) -> LedgerEntry:
-    """Deduct the configured price after an action succeeds."""
+    """Atomically debit a fixed price; callers refund it if execution fails."""
 
     if not action.strip():
         raise CreditError("Action is required")
+    configured_level = INTENT_COMPLEXITY.get(action)
+    if configured_level is None:
+        raise CreditError("Operation has no configured credit price")
+    if price_level != configured_level:
+        raise CreditError("Operation price level does not match configured pricing")
 
     connector = get_credit_connector()
     with connector.transaction():
         price = _price(connector, price_level)
-        employee = _own_balance(connector, user)
+        employee = _spendable_balance(connector, user)
+        if request_id is not None:
+            prior = next(
+                (entry for entry in connector.get_ledger_entries()
+                 if entry["request_id"] == str(request_id) and entry["type"] == "charged"),
+                None,
+            )
+            if prior is not None:
+                if (prior["user_id"] != user.user_id
+                    or prior["company_id"] != user.company_id
+                    or prior["amount"] != price
+                    or prior.get("intent") != action):
+                    raise CreditError("Request ID has already been used for a different charge")
+                if any(
+                    entry["type"] == "refunded" and entry.get("charge_id") == prior["id"]
+                    for entry in connector.get_ledger_entries()
+                ):
+                    raise CreditError("Request ID has already been refunded")
+                return prior
         if employee["balance"] < price:
             raise InsufficientCredits("Employee does not have enough credits")
 
@@ -164,9 +212,23 @@ async def charge(
             balance_after=balance_after,
             request_id=request_id,
         )
-        connector.append_ledger_entry(entry)
+        entry["intent"] = action
+        entry["complexity"] = price_level
+        if action in INTENT_MODULE:
+            entry["module"] = INTENT_MODULE[action]
+        try:
+            connector.append_ledger_entry(entry)
+        except Exception:
+            connector.save_employee_balance(user.user_id, employee["balance"])
+            raise
 
-    await _audit_move(user, "charge", entry, {"credit_action": action})
+    try:
+        await _audit_move(user, "charge", entry, {"credit_action": action})
+    except (Exception, asyncio.CancelledError):
+        # The debit is already durable in mock storage. Release it if the
+        # required audit write prevented execution from starting.
+        await refund(user, entry["id"], request_id=request_id)
+        raise
     return entry
 
 
@@ -214,7 +276,11 @@ async def refund(
             request_id=request_id,
             charge_id=charge_id,
         )
-        connector.append_ledger_entry(entry)
+        try:
+            connector.append_ledger_entry(entry)
+        except Exception:
+            connector.save_employee_balance(user.user_id, employee["balance"])
+            raise
 
     await _audit_move(user, "refund", entry)
     return entry
@@ -261,7 +327,8 @@ def get_credit_ledger(user: Identity) -> list[LedgerEntry]:
     if user.role is Role.CREDIT_MANAGER:
         return [entry for entry in entries if entry["company_id"] == user.company_id]
     if user.role is Role.EMPLOYEE:
-        return [entry for entry in entries if entry["user_id"] == user.user_id]
+        return [entry for entry in entries if entry["user_id"] == user.user_id
+                and entry["company_id"] == user.company_id]
     return []
 
 
@@ -286,6 +353,31 @@ def _validate_amount(amount: int) -> None:
         raise InvalidAmount("Credit amount must be a whole number above zero")
 
 
+def _prior_movement(
+    connector: CreditConnector,
+    request_id: UUID | None,
+    movement_type: str,
+    company_id: str,
+    user_id: str,
+    amount: int,
+) -> LedgerEntry | None:
+    if request_id is None:
+        return None
+    prior = next(
+        (entry for entry in connector.get_ledger_entries()
+         if entry["request_id"] == str(request_id)),
+        None,
+    )
+    if prior is None:
+        return None
+    if (prior["type"] != movement_type
+        or prior["company_id"] != company_id
+        or prior["user_id"] != user_id
+        or prior["amount"] != amount):
+        raise CreditError("Request ID has already been used for a different movement")
+    return prior
+
+
 def _price(connector: CreditConnector, price_level: str) -> int:
     price = connector.get_price_list().get(price_level)
     if price is None:
@@ -302,6 +394,24 @@ def _own_balance(
     employee = connector.get_employee_balance(user.user_id)
     if employee is None or employee["company_id"] != user.company_id:
         raise CreditNotFound("Credit balance was not found for this user")
+    return employee
+
+
+def _spendable_balance(
+    connector: CreditConnector,
+    user: Identity,
+) -> EmployeeCreditRecord:
+    try:
+        role = Role(user.role)
+    except ValueError as error:
+        raise PermissionDenied("Unknown credit account role") from error
+    employee = _own_balance(connector, user)
+    if employee["role"] != role.value:
+        raise PermissionDenied("The credit account role does not match the verified user")
+    if employee["balance"] < 0:
+        raise CreditError("Stored credit balance is invalid")
+    if role is not Role.PRODUCT_OWNER and connector.get_company(user.company_id) is None:
+        raise CreditNotFound("Company was not found for this credit account")
     return employee
 
 

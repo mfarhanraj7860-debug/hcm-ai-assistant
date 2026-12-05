@@ -61,6 +61,7 @@ def test_credit_manager_allowed_and_forbidden_actions() -> None:
             Action.ASK_POLICY_QUESTION,
             Action.VIEW_OWN_DATA,
             Action.ASSIGN_CREDITS,
+            Action.REGISTER_EMPLOYEE,
             Action.VIEW_CREDIT_POOL,
             Action.VIEW_CREDIT_LEDGER,
             Action.VIEW_CREDIT_PRICES,

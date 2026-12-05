@@ -14,6 +14,8 @@ uvicorn mock_server.main:app --reload --port 8001
 
 - `employee`
 - `credit-manager`
+- `credit-manager:<company-id>` for any registered mock company
+- `employee:<employee-id>` for any registered mock employee
 - `product-owner`
 
 The `expired` token and every unknown token return `401`.

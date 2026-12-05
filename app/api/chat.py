@@ -1,12 +1,25 @@
 """Grounded policy question endpoint for the dashboard chat."""
 
-from typing import Annotated
+from typing import Annotated, Literal
+from uuid import UUID
+import logging
+import json
+from pathlib import Path
+from time import monotonic
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from app.auth import Action, Identity, require
-from app.agent.answering import AnswerGenerationError, generate_grounded_answer
+from app.agent.answering import (
+    MAX_POLICY_PASSAGES,
+    AnswerGenerationError,
+    generate_grounded_answer,
+)
+from app.agent.classification import classify_question
+from app.config import get_settings
+from app.policies.query import normalize_question, rewrite_follow_up
+from app.audit import log_event
 from app.tools.runner import (
     ToolCallLimitError,
     ToolCreditError,
@@ -18,12 +31,33 @@ from app.tools.runner import (
 
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+MESSAGES = json.loads(Path(__file__).parents[1].joinpath("agent", "messages.json").read_text())
+UNKNOWN_ANSWER = MESSAGES["no_source"]
+
+
+class NoSupportedPolicyAnswer(RuntimeError):
+    """Policy retrieval or generation could not support a billable answer."""
+
+
+class ChatMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["user", "assistant"]
+    content: str
 
 
 class ChatQuestion(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    history: list[ChatMessage] = Field(default_factory=list)
+
+    @field_validator("history")
+    @classmethod
+    def trim_history(cls, messages: list[ChatMessage]) -> list[ChatMessage]:
+        return [message.model_copy(update={"content": message.content[:500]}) for message in messages[-4:]]
 
 
 @router.post("/chat/ask")
@@ -31,12 +65,34 @@ async def ask_policy_question(
     body: ChatQuestion,
     user: Annotated[Identity, Depends(require(Action.ASK_POLICY_QUESTION))],
 ) -> dict:
-    """Answer from active policies retrieved for the verified user's company."""
+    """Answer identity questions or search policies for the verified user."""
+
+    started = monotonic()
+    previous_question = next(
+        (message.content for message in reversed(body.history) if message.role == "user"), None
+    )
+    question = body.question[:1000]
+    if previous_question and classify_question(question).status == "supported":
+        question = rewrite_follow_up(question, previous_question)
+    classification = classify_question(question)
+    logger.debug("rag question=%r normalized=%r intent=%s confidence=%.2f status=%s", body.question, normalize_question(question), classification.rag_intent, classification.confidence, classification.status)
+    if classification.status == "identity":
+        logger.debug("rag final_route=identity latency_ms=%.1f", (monotonic() - started) * 1000)
+        return {"answer": _identity_answer(user), "sources": [], "status": "identity"}
+    if classification.status not in {"supported", "catalog"}:
+        logger.debug("rag final_route=%s latency_ms=%.1f", classification.status, (monotonic() - started) * 1000)
+        return {"answer": MESSAGES[classification.status], "sources": [], "status": classification.status}
 
     try:
         result = await run_tool(
-            user, "search_policies", {"question": body.question, "top_k": 3}
+            user, "search_policies", {"question": question, "top_k": MAX_POLICY_PASSAGES},
+            complete=lambda found, request_id: _complete_policy_answer(
+                user, question, found, request_id
+            ),
         )
+    except NoSupportedPolicyAnswer as error:
+        logger.debug("rag final_route=no_supported_answer latency_ms=%.1f", (monotonic() - started) * 1000)
+        return {"answer": str(error) or UNKNOWN_ANSWER, "sources": []}
     except ToolCreditError as error:
         raise HTTPException(status_code=409, detail="Not enough credits") from error
     except (ToolTimeoutError, ToolUnavailableError) as error:
@@ -46,26 +102,46 @@ async def ask_policy_question(
     except ToolError as error:
         raise HTTPException(status_code=503, detail="Policy search failed") from error
 
+    logger.debug("rag final_route=answer latency_ms=%.1f", (monotonic() - started) * 1000)
+    return result
+
+
+def _identity_answer(user: Identity) -> str:
+    role = user.role.value.replace("_", " ")
+    if user.display_name and user.display_name.strip():
+        introduction = f"You're signed in as {user.display_name.strip()} ({role})."
+    else:
+        introduction = f"You're signed in with the {role} role. The identity service did not provide your name."
+    return f"{introduction} Your user ID is {user.user_id} and your company ID is {user.company_id}."
+
+
+async def _complete_policy_answer(
+    user: Identity, question: str, result: dict, request_id: UUID,
+) -> dict:
     if "answer" in result:
         return {"answer": result["answer"], "sources": result["sources"]}
-
     if not result["found"]:
-        return {
-            "answer": "I don't know. I couldn't verify an answer in the active policy documents. Please ask your policy owner.",
-            "sources": [],
-        }
-
-    matches = result["results"][:3]
+        raise NoSupportedPolicyAnswer(result.get("message") if result.get("message") == "The HR policy knowledge base is empty." else "")
+    matches = result["results"][:MAX_POLICY_PASSAGES]
     try:
-        generated = await generate_grounded_answer(body.question, matches)
+        generated = await generate_grounded_answer(question, matches)
     except AnswerGenerationError as error:
         raise HTTPException(status_code=503, detail="Policy answer generation is unavailable") from error
 
+    if generated.provider_usage:
+        await log_event(
+            request_id=request_id,
+            user_id=user.user_id,
+            company_id=user.company_id,
+            role=user.role.value,
+            event_type="provider_usage",
+            action="generate_grounded_answer",
+            result="success",
+            details=generated.provider_usage,
+        )
+
     if not generated.supported:
-        return {
-            "answer": "I don't know. I couldn't verify an answer in the active policy documents. Please ask your policy owner.",
-            "sources": [],
-        }
+        raise NoSupportedPolicyAnswer()
 
     sources = []
     seen = set()
@@ -76,12 +152,22 @@ async def ask_policy_question(
             "version": source["version"],
             "page_number": source["page_number"],
         }
+        if source.get("policy_code"):
+            citation["policy_id"] = source["policy_code"]
+        if source.get("section"):
+            citation["section"] = source["section"]
         key = (citation["policy_name"], citation["version"], citation["page_number"])
         if key not in seen:
             sources.append(citation)
             seen.add(key)
-    return {
-        "answer": generated.answer.strip(),
+    labels = [f"{source['policy_id']}, {source.get('section', source['policy_name'])}" for source in sources if source.get("policy_id")]
+    answer = generated.answer.strip()
+    if labels:
+        answer += " (" + "; ".join(labels) + ")"
+    response = {
+        "answer": answer,
         "sources": sources,
     }
-
+    if get_settings().rag_debug:
+        response["debug"] = {"retrieved_chunks": matches}
+    return response

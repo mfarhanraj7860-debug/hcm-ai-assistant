@@ -1,9 +1,12 @@
 """FastAPI application entry point."""
 
+import logging
+from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+import psycopg
 
 from app.api import (
     chat_router,
@@ -16,9 +19,30 @@ from app.api import (
 from app.audit.middleware import audit_request
 from app.auth import Action, Identity, require
 from app.config import get_settings
+from app.policies.embeddings import ensure_embedding_column_size
 
 
-app = FastAPI(title="HCM AI Assistant")
+logger = logging.getLogger(__name__)
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Fail on vector size mismatch and report an empty active index."""
+
+    await ensure_embedding_column_size()
+    async with await psycopg.AsyncConnection.connect(get_settings().database_url) as connection:
+        cursor = await connection.execute(
+            """
+            SELECT COUNT(*) FROM policy_chunks pc
+            JOIN policies p ON p.id = pc.policy_id
+            WHERE p.status = 'active'
+            """
+        )
+        count = (await cursor.fetchone())[0]
+    if count == 0:
+        logger.error("The HR policy knowledge base has no active chunks")
+    yield
+
+
+app = FastAPI(title="HCM AI Assistant", lifespan=lifespan)
 settings = get_settings()
 app.add_middleware(
     CORSMiddleware,

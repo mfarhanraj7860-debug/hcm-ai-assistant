@@ -35,6 +35,9 @@ class LedgerEntry(TypedDict):
     balance_after: int
     request_id: str
     charge_id: NotRequired[str]
+    intent: NotRequired[str]
+    module: NotRequired[str]
+    complexity: NotRequired[str]
 
 
 class CreditConnector(Protocol):
@@ -47,6 +50,8 @@ class CreditConnector(Protocol):
     def list_companies(self) -> list[CompanyRecord]: ...
 
     def register_company(self, name: str) -> CompanyRecord: ...
+
+    def register_employee(self, company_id: str, name: str) -> CompanyEmployeeRecord: ...
 
     def list_company_employees(
         self,

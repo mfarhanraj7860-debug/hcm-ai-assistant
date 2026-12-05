@@ -5,7 +5,9 @@ from typing import Annotated, Any
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from app import policies
 from app.auth import Identity
-from app.policies.query import is_pdf_policy_count_question
+from app.policies.catalog import format_catalog, policy_code
+from app.policies.documents import SECTION_HEADING
+from app.policies.query import is_pdf_policy_count_question, is_policy_catalog_question
 
 
 PRICE_LEVEL = "Standard"
@@ -26,6 +28,20 @@ async def run(
     user: Identity,
     inputs: SearchPoliciesInput,
 ) -> dict[str, Any]:
+    if is_policy_catalog_question(inputs.question):
+        active = await policies.active_policy_catalog(user)
+        return {
+            "found": bool(active),
+            "answer": format_catalog(active),
+            "sources": [{
+                "policy_id": policy.get("policy_code") or policy_code(policy["file_name"], policy["policy_name"]) or policy["policy_id"],
+                "policy_name": policy["policy_name"],
+                "version": policy["version"],
+                "page_number": None,
+            } for policy in active],
+            "results": [],
+        }
+
     if is_pdf_policy_count_question(inputs.question):
         pdfs = await policies.active_pdf_policies(user)
         if not pdfs:
@@ -67,9 +83,10 @@ async def run(
         inputs.top_k,
     )
     if not matches:
+        empty_index = await policies.active_chunk_count(user) == 0
         return {
             "found": False,
-            "message": "No source found",
+            "message": "The HR policy knowledge base is empty." if empty_index else "No source found",
             "results": [],
         }
 
@@ -80,9 +97,11 @@ async def run(
                 "text": match["text"],
                 "source": {
                     "policy_id": match["policy_id"],
+                    "policy_code": match.get("policy_code"),
                     "policy_name": match["policy_name"],
                     "version": match["version"],
                     "page_number": match["page_number"],
+                    "section": (heading.group().strip() if (heading := SECTION_HEADING.search(match["text"])) else None),
                 },
             }
             for match in matches

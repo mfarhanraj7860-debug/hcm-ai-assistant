@@ -20,11 +20,69 @@ code changes take effect automatically.
 
 Open `http://127.0.0.1:8080/login` and use one of the mock development tokens:
 `employee`, `credit-manager`, or `product-owner`.
+When signing in as `credit-manager`, choose a registered company from the
+company list. Use **Switch company** in the dashboard header to sign in to
+another one. The mock backend also accepts `credit-manager:<company-id>` for
+direct API testing; the company ID must exist in `mock_data/companies.json`.
+After signing in as a credit manager for a company, open **Company credits** to
+register employees, then assign them credits from that company's pool. Each
+new employee starts with zero credits and appears in the selector immediately.
+For local development, an employee can sign in with the fake token
+`employee` and choose their registered employee on the login page. The direct
+fake token `employee:<employee-id>` also works for API testing. This
+mock token is for development only; production authentication and the real HCM
+connector are not implemented.
 
 Open **Chat** to ask a question about an active policy in your company. The
 assistant returns matching policy text with its name, version, and page. A
 search uses the configured Standard credit price and is recorded in the audit
 log. The conversation stays on the open page; reloading starts a new one.
+The chat also answers "Who am I?" and similar identity questions from the
+verified `/me` response without spending credits. The mock backend includes a
+display name for users present in its employee data; if the identity service does not provide
+one, the assistant reports only the verified user ID, role, and company ID.
+
+## Credit pricing and charging
+
+The existing company pool, employee balances, and append-only ledger remain in
+`mock_data/`. Product prices are configured in `mock_data/price_list.json`:
+Simple = 1, Standard = 2, Complex = 5 credits. `Heavy` remains a legacy alias
+at 5 credits for existing callers. To change a price, edit that file; the
+intent-to-complexity mapping is separate in `app/credits/pricing.py`. To add an
+operation, map its intent and module there, then register and authorize its
+executor in `app/tools/runner.py`. An unregistered operation is never charged.
+
+The server classifies chat questions before choosing policy search. Clear
+policy questions use the Standard price; unrelated, ambiguous, and currently
+unsupported HCM operations return a safe response without running a tool or
+spending credits. The runner checks permissions and validated inputs, debits
+the employee's own balance under the mock connector lock before billable work,
+and refunds the exact debit if the tool or answer generation fails. A completed
+call keeps the debit. The ledger retains `charged` and `refunded` entries;
+audit records capture the intent, module, complexity, and final usage status.
+The company pool is reduced when credits are assigned to an employee, so
+employee spending does not reduce that pool a second time. Reusing a request
+ID in the internal charge function is idempotent. The chat API generates a new
+ID for each HTTP request, so a successful client retry is a new charge.
+For company allocations and employee assignments, callers can supply a UUID
+`Idempotency-Key` header. Repeating the same operation with that key returns the
+original ledger entry; reusing it with different details is rejected. Without
+that header, each API request is a new allocation or assignment.
+
+There is currently no product-wide credit pool or allocation cap. The product
+owner can allocate credits to a company without a global balance check. A
+product-level source of available credits and its configured limit are an
+unresolved requirement; add and enforce that source before promising a capped
+allocation. Do not infer a cap from the sum of company pools or from demo data.
+
+Gemini answer generation records provider, model, and reported token counts
+in a separate `provider_usage` audit event when available. Customer credits
+are never computed from token counts. The provider API does not return a USD
+cost here, so monetary provider cost is not calculated. The mock connector
+serializes local writes with a file lock, but its JSON balance files and JSONL
+ledger are not one durable transaction across crashes. The mock records also
+have no company or employee active-status field; production use needs a real
+transactional connector and active-status checks.
 
 Follow all service logs:
 

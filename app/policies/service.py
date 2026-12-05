@@ -1,6 +1,7 @@
 """Policy upload, activation, retrieval, and search rules."""
 
 from datetime import datetime
+import logging
 from typing import Any, TypedDict
 from uuid import UUID, uuid4
 
@@ -27,7 +28,13 @@ from app.policies.embeddings import (
     ensure_embedding_column_size,
 )
 from app.policies.storage import read_policy_file, save_policy_file
-from app.policies.query import search_terms
+from app.policies.query import rewrite_queries, search_terms
+from app.policies.catalog import policy_code
+from app.policies.rerank import rerank
+from app.policies.bm25 import fuse_candidates
+
+
+logger = logging.getLogger(__name__)
 
 
 class PolicyError(RuntimeError):
@@ -71,6 +78,9 @@ class PolicySearchResult(TypedDict):
     version: int
     page_number: int
     similarity: float
+    policy_code: str | None
+    chunk_id: int
+    rerank_score: float
 
 
 class PolicyListItem(TypedDict):
@@ -112,7 +122,10 @@ async def upload_policy(
     settings = get_settings()
     try:
         validate_upload(file, settings.policy_max_file_bytes)
-        chunks = split_pages(extract_pages(file))
+        chunks = split_pages(
+            extract_pages(file), policy_name=name.strip(),
+            policy_code=policy_code(file.file_name, name),
+        )
     except PolicyFileTooLarge as error:
         raise PolicyFileTooLargeError(str(error)) from error
     except PolicyFileTypeUnsupported as error:
@@ -292,69 +305,90 @@ async def search_policies(
         raise PolicyInputError("top_k must be a whole number from 1 to 50")
 
     await ensure_embedding_column_size()
-    query_vector = (
-        await embed_texts(
-            [question],
-            input_type="question",
-            embedder=embedder,
-        )
-    )[0]
-    vector = _vector_literal(query_vector)
-    lexical_query = search_terms(question)
+    queries = rewrite_queries(question)
+    query_vectors = await embed_texts(queries, input_type="question", embedder=embedder)
     settings = get_settings()
+    logger.debug("rag rewritten_queries=%r threshold=%.3f", queries, settings.policy_similarity_cutoff)
+    candidates: dict[int, PolicySearchResult] = {}
     async with await psycopg.AsyncConnection.connect(
         settings.database_url,
         row_factory=dict_row,
     ) as connection:
-        cursor = await connection.execute(
-            """
-            SELECT
-                pc.chunk_text AS text,
-                p.id::text AS policy_id,
-                p.name AS policy_name,
-                p.version,
-                pc.page_number,
-                1 - (pc.embedding <=> %s::vector) AS similarity
-            FROM policy_chunks AS pc
-            JOIN policies AS p ON p.id = pc.policy_id
-            WHERE p.company_id = %s
-              AND p.status = 'active'
-              AND (
-                  1 - (pc.embedding <=> %s::vector) >= %s
-                  OR POSITION(LOWER(p.name) IN LOWER(%s)) > 0
-                  OR to_tsvector('english', pc.chunk_text)
-                     @@ plainto_tsquery('english', %s)
-              )
-            ORDER BY
-                (POSITION(LOWER(p.name) IN LOWER(%s)) > 0) DESC,
-                CASE WHEN POSITION(LOWER(p.name) IN LOWER(%s)) > 0
-                     THEN LENGTH(p.name) ELSE 0 END DESC,
-                (to_tsvector('english', pc.chunk_text)
-                 @@ plainto_tsquery('english', %s)) DESC,
-                ts_rank_cd(
-                    to_tsvector('english', pc.chunk_text),
-                    plainto_tsquery('english', %s)
-                ) DESC,
-                pc.embedding <=> %s::vector
-            LIMIT %s
-            """,
-            (
-                vector,
-                user.company_id,
-                vector,
-                settings.policy_similarity_cutoff,
-                question,
-                lexical_query,
-                question,
-                question,
-                lexical_query,
-                lexical_query,
-                vector,
-                top_k,
-            ),
-        )
-        records = await cursor.fetchall()
-    return records
+        for query, query_vector in zip(queries, query_vectors):
+            vector = _vector_literal(query_vector)
+            terms = search_terms(query).split()
+            lexical_query = " OR ".join(terms) if terms else query
+            cursor = await connection.execute(
+                """
+                WITH scoped AS (
+                    SELECT pc.id, pc.chunk_text, pc.page_number, pc.embedding,
+                           p.id AS policy_id, p.name AS policy_name, p.version,
+                           f.file_name
+                    FROM policy_chunks pc
+                    JOIN policies p ON p.id = pc.policy_id
+                    JOIN policy_files f ON f.id = p.file_id
+                    WHERE p.company_id = %s AND p.status = 'active'
+                ), vector_hits AS (
+                    SELECT id, ROW_NUMBER() OVER (ORDER BY embedding <=> %s::vector) AS rank,
+                           1 - (embedding <=> %s::vector) AS similarity
+                    FROM scoped ORDER BY embedding <=> %s::vector LIMIT %s
+                ), keyword_hits AS (
+                    SELECT id, ROW_NUMBER() OVER (
+                        ORDER BY ts_rank_cd(to_tsvector('english', chunk_text || ' ' || policy_name),
+                            websearch_to_tsquery('english', %s)) DESC
+                    ) AS rank
+                    FROM scoped
+                    WHERE to_tsvector('english', chunk_text || ' ' || policy_name)
+                        @@ websearch_to_tsquery('english', %s)
+                    ORDER BY ts_rank_cd(to_tsvector('english', chunk_text || ' ' || policy_name),
+                        websearch_to_tsquery('english', %s)) DESC LIMIT %s
+                )
+                SELECT s.id AS chunk_id, s.chunk_text AS text, s.policy_id::text AS policy_id,
+                       s.policy_name, s.version, s.page_number,
+                       COALESCE(substring(s.chunk_text from 'HR-POL-[0-9]{2}'),
+                                (SELECT substring(prior.chunk_text from 'HR-POL-[0-9]{2}')
+                                 FROM policy_chunks prior
+                                 WHERE prior.policy_id = s.policy_id AND prior.id < s.id
+                                   AND prior.chunk_text ~ 'HR-POL-[0-9]{2}'
+                                 ORDER BY prior.id DESC LIMIT 1),
+                                substring(s.file_name from 'HR-POL-[0-9]{2}'),
+                                substring(s.policy_name from 'HR-POL-[0-9]{2}')) AS policy_code,
+                       COALESCE(v.similarity, 0) AS similarity,
+                       COALESCE(1.0 / (60 + v.rank), 0) +
+                       COALESCE(1.0 / (60 + k.rank), 0) AS fusion_score,
+                       k.id IS NOT NULL AS keyword_match
+                FROM scoped s
+                LEFT JOIN vector_hits v ON v.id = s.id
+                LEFT JOIN keyword_hits k ON k.id = s.id
+                WHERE v.id IS NOT NULL OR k.id IS NOT NULL
+                ORDER BY fusion_score DESC LIMIT %s
+                """,
+                (user.company_id, vector, vector, vector, 10,
+                 lexical_query, lexical_query, lexical_query, 10, 10),
+            )
+            for record in await cursor.fetchall():
+                tokens = set(search_terms(query).split())
+                haystack = (record["text"] + " " + record["policy_name"]).casefold()
+                overlap = sum(token in haystack for token in tokens) / max(len(tokens), 1)
+                if record["similarity"] < settings.policy_similarity_cutoff and (
+                    not record["keyword_match"] or overlap < settings.policy_keyword_overlap_cutoff
+                ):
+                    continue
+                record["rerank_score"] = float(record["fusion_score"]) + overlap / 100
+                previous = candidates.get(record["chunk_id"])
+                if previous is None or record["rerank_score"] > previous["rerank_score"]:
+                    candidates[record["chunk_id"]] = record
+    records = fuse_candidates(queries, list(candidates.values()))
+    unique = []
+    seen_text = set()
+    for record in records:
+        normalized_text = " ".join(record["text"].casefold().split())
+        if normalized_text not in seen_text:
+            unique.append(record)
+            seen_text.add(normalized_text)
+    logger.debug("rag retrieved=%s", [(row["chunk_id"], row["policy_code"], round(row["similarity"], 3), round(row["rerank_score"], 4)) for row in unique[:10]])
+    ranked = await rerank(question, unique[:10]) if embedder is None else unique[:10]
+    return ranked[:top_k]
 
 
 async def get_policy_document(
@@ -467,6 +501,69 @@ async def active_pdf_policies(user: Identity) -> list[ActivePdfPolicy]:
         }
         for row in rows
     ]
+
+
+async def active_policy_catalog(user: Identity) -> list[dict[str, Any]]:
+    """Return indexed HR-POL sections, including those in a combined PDF."""
+
+    if not can(user, Action.SEARCH_POLICIES):
+        raise PolicyPermissionDenied("You cannot search policies")
+    settings = get_settings()
+    async with await psycopg.AsyncConnection.connect(
+        settings.database_url, row_factory=dict_row,
+    ) as connection:
+        cursor = await connection.execute(
+            """
+            SELECT p.id::text AS policy_id, p.name AS policy_name, p.version,
+                   f.file_name, COUNT(pc.id) AS chunk_count
+            FROM policies p
+            JOIN policy_files f ON f.id = p.file_id
+            JOIN policy_chunks pc ON pc.policy_id = p.id
+            WHERE p.company_id = %s AND p.status = 'active' AND f.file_type = %s
+            GROUP BY p.id, f.file_name
+            ORDER BY f.file_name
+            """,
+            (user.company_id, PDF_TYPE),
+        )
+        documents = await cursor.fetchall()
+        code_cursor = await connection.execute(
+            """
+            SELECT DISTINCT UPPER(match.code[1]) AS policy_code,
+                   p.id::text AS policy_id, p.name AS policy_name,
+                   p.version, f.file_name
+            FROM policies p
+            JOIN policy_files f ON f.id = p.file_id
+            JOIN policy_chunks pc ON pc.policy_id = p.id
+            CROSS JOIN LATERAL regexp_matches(
+                pc.chunk_text, 'HR-POL-[0-9]{2}', 'gi'
+            ) AS match(code)
+            WHERE p.company_id = %s AND p.status = 'active' AND f.file_type = %s
+            ORDER BY policy_code
+            """,
+            (user.company_id, PDF_TYPE),
+        )
+        coded = await code_cursor.fetchall()
+    if coded:
+        from app.policies.catalog import CATALOG
+        return [row for row in coded if row["policy_code"] in CATALOG]
+    return documents
+
+
+async def active_chunk_count(user: Identity) -> int:
+    """Count searchable chunks in active policies for the verified company."""
+
+    if not can(user, Action.SEARCH_POLICIES):
+        raise PolicyPermissionDenied("You cannot search policies")
+    async with await psycopg.AsyncConnection.connect(get_settings().database_url) as connection:
+        cursor = await connection.execute(
+            """
+            SELECT COUNT(*) FROM policy_chunks pc
+            JOIN policies p ON p.id = pc.policy_id
+            WHERE p.company_id = %s AND p.status = 'active'
+            """, (user.company_id,),
+        )
+        row = await cursor.fetchone()
+        return row[0]
 
 
 def _vector_literal(vector: list[float]) -> str:

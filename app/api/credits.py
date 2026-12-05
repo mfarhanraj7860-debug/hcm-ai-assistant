@@ -1,8 +1,9 @@
 """HTTP routes for viewing and distributing credits."""
 
 from typing import Annotated
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, Path, Request
+from fastapi import APIRouter, Depends, Header, Path, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from app.auth import Action, Identity, require
@@ -45,12 +46,13 @@ async def give_credits_route(
     company_id: Annotated[str, Path(min_length=1, pattern=r".*\S.*")],
     body: GiveCreditsRequest,
     user: Annotated[Identity, Depends(require(Action.GIVE_COMPANY_CREDITS))],
+    idempotency_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
 ) -> dict:
     return await give_company_credits(
         user,
         company_id.strip(),
         body.amount,
-        request_id=request.state.request_id,
+        request_id=idempotency_key or request.state.request_id,
     )
 
 
@@ -59,12 +61,13 @@ async def assign_credits_route(
     request: Request,
     body: AssignCreditsRequest,
     user: Annotated[Identity, Depends(require(Action.ASSIGN_CREDITS))],
+    idempotency_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
 ) -> dict:
     return await assign_credits(
         user,
         body.employee_id,
         body.amount,
-        request_id=request.state.request_id,
+        request_id=idempotency_key or request.state.request_id,
     )
 
 

@@ -25,7 +25,7 @@ def main() -> int:
     with psycopg.connect(settings.database_url, row_factory=dict_row) as connection:
         row = connection.execute(
             """
-            SELECT p.id, p.file_id, p.status, f.file_name, f.file_type,
+            SELECT p.id, p.name, p.file_id, p.status, f.file_name, f.file_type,
                    f.raw_content
             FROM policies AS p
             JOIN policy_files AS f ON f.id = p.file_id
@@ -41,7 +41,11 @@ def main() -> int:
         content_type=row["file_type"],
         content=bytes(row["raw_content"]),
     )
-    chunks = split_pages(extract_pages(upload))
+    from app.policies.catalog import policy_code
+    chunks = split_pages(
+        extract_pages(upload), policy_name=row["name"],
+        policy_code=policy_code(row["file_name"], row["name"]),
+    )
     if not chunks:
         raise SystemExit("Policy file contains no readable text")
     asyncio.run(ensure_embedding_column_size())

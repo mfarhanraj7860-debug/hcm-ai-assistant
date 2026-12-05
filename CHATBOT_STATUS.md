@@ -2,7 +2,7 @@
 
 ## Short answer
 
-This repository currently contains a **policy-question chatbot**, not yet a full HCM assistant. A signed-in user can ask a question about an active company policy, and the system searches approved policy content, generates a source-backed answer, charges the configured credit cost after success, and records audit events.
+This repository currently contains a **policy-question chatbot**, not yet a full HCM assistant. A signed-in user can ask a question about an active company policy, and the system searches approved policy content, generates a source-backed answer, keeps a provisional credit debit on success, and records audit events.
 
 The project design also describes HR-data lookups, lead exports, approvals, notifications, and workflows. Those features are planned, but they are not implemented or reachable through the current chat screen.
 
@@ -14,16 +14,17 @@ Browser chat
   -> FastAPI POST /chat/ask
   -> Verify bearer token with the HCM backend (/me)
   -> Check the user has permission to ask policy questions
+  -> Classify the question and reject unsupported requests
   -> Run search_policies for that user's company
-  -> Check credits
+  -> Atomically debit the configured fixed price
   -> Search active policy chunks in PostgreSQL/pgvector
   -> Ask Gemini to write a short answer using only returned passages
   -> Return answer plus policy name, version, and page citations
-  -> Charge credits only after the tool succeeds
+  -> Refund the debit if search or answer generation fails
   -> Write request/tool/credit audit records
 ```
 
-The chat route always follows this policy-search path. It does not inspect a user's wording to select between several business tools.
+The chat route classifies wording but only executes the policy-search path. Other HCM intents receive an unsupported or clarification response.
 
 ## Components and their current role
 
@@ -37,7 +38,7 @@ The chat route always follows this policy-search path. It does not inspect a use
 | `app/tools/get_policy_document.py` | Retrieves one original policy document | Implemented in the central tool runner, but not exposed by the chat route |
 | `app/policies/` | Uploads, versions, activates, chunks, embeds, and searches policy files | Implemented |
 | Gemini embedding and answer generation | Finds relevant passages and produces a constrained answer | Requires configured Gemini credentials and service availability |
-| `app/credits/` | Checks balance and charges after a successful tool call | Implemented for registered tools |
+| `app/credits/` | Resolves fixed prices, debits before execution, and refunds failures | Implemented for registered tools |
 | `app/audit/` | Records sanitized request, tool, policy, and credit events in PostgreSQL | Implemented |
 | PostgreSQL + pgvector | Stores policies, embeddings, files, and audit records | Required dependency |
 
@@ -105,7 +106,7 @@ The project instructions correctly state that exports require human approval, bu
 - Role checks are performed in code.
 - Tool input ignores caller-supplied identity fields.
 - Tool calls use a timeout and per-request call limit.
-- Credit charging occurs only after a tool succeeds.
+- Credit debits occur before billable work and are refunded on failure.
 - Audit logging removes common secret/token fields before data is stored.
 
 These controls are a useful base for future exports, but they do not by themselves authorize access to lead data or Excel files. Export authorization and download protection still need to be designed and implemented.

@@ -3,11 +3,9 @@
 import asyncio
 from pathlib import Path
 import shutil
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
-import psycopg
-from psycopg.rows import dict_row
 import pytest
 
 import app.credits.rules as credit_rules
@@ -35,7 +33,9 @@ NO_CREDITS = Identity(
 def tool_store(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    tool_audit_records: Callable[[], list[dict[str, Any]]],
 ) -> MockCreditConnector:
+    del tool_audit_records
     for filename in ("companies.json", "employee_credits.json", "price_list.json"):
         shutil.copy(PROJECT_ROOT / "mock_data" / filename, tmp_path / filename)
     (tmp_path / "credit_ledger.jsonl").touch()
@@ -50,22 +50,30 @@ def run_tool(user: Identity, name: str, inputs: dict[str, Any]):
     return asyncio.run(runner.run_tool(user, name, inputs))
 
 
-def tool_audit_records() -> list[dict[str, Any]]:
-    with psycopg.connect(
-        get_settings().database_url,
-        row_factory=dict_row,
-    ) as connection:
-        return connection.execute(
-            """
-            SELECT action, result, details
-            FROM audit_records
-            WHERE event_type = 'tool_call'
-            ORDER BY id DESC
-            """
-        ).fetchall()
+@pytest.fixture
+def audit_events() -> list[dict[str, Any]]:
+    return []
 
 
-def test_runner_refuses_unknown_tool(tool_store: MockCreditConnector) -> None:
+@pytest.fixture
+def tool_audit_records(
+    monkeypatch: pytest.MonkeyPatch,
+    audit_events: list[dict[str, Any]],
+) -> Callable[[], list[dict[str, Any]]]:
+    async def record_audit(**event: Any) -> None:
+        audit_events.append(event)
+
+    monkeypatch.setattr(credit_rules, "log_event", record_audit)
+    monkeypatch.setattr(runner, "log_event", record_audit)
+    return lambda: [
+        event for event in reversed(audit_events) if event["event_type"] == "tool_call"
+    ]
+
+
+def test_runner_refuses_unknown_tool(
+    tool_store: MockCreditConnector,
+    tool_audit_records: Callable[[], list[dict[str, Any]]],
+) -> None:
     del tool_store
 
     with pytest.raises(runner.UnknownToolError, match="not allowed"):
@@ -91,7 +99,9 @@ def test_runner_does_not_charge_when_tool_fails(
         run_tool(EMPLOYEE, "search_policies", {"question": "leave"})
 
     assert tool_store.get_employee_balance(EMPLOYEE.user_id) == before
-    assert tool_store.get_ledger_entries() == []
+    assert [entry["type"] for entry in tool_store.get_ledger_entries()] == [
+        "charged", "refunded"
+    ]
 
 
 def test_runner_does_not_run_without_enough_credits(
@@ -117,6 +127,7 @@ def test_runner_does_not_run_without_enough_credits(
 def test_runner_charges_exactly_once_after_success(
     tool_store: MockCreditConnector,
     monkeypatch: pytest.MonkeyPatch,
+    audit_events: list[dict[str, Any]],
 ) -> None:
     async def successful_search(*_: Any, **__: Any) -> list:
         return [
@@ -141,6 +152,12 @@ def test_runner_charges_exactly_once_after_success(
     assert ledger[0]["type"] == "charged"
     assert ledger[0]["amount"] == 2
     assert tool_store.get_employee_balance(EMPLOYEE.user_id)["balance"] == 8
+    usage = [event for event in audit_events if event["event_type"] == "credit_usage"]
+    assert len(usage) == 1
+    assert usage[0]["details"] == {
+        "status": "completed", "module": "hr_policies", "intent": "search_policies",
+        "complexity": "Standard", "customer_credits_charged": 2,
+    }
 
 
 def test_identity_fields_in_inputs_are_ignored(
@@ -169,7 +186,7 @@ def test_identity_fields_in_inputs_are_ignored(
 
     assert output == {
         "found": False,
-        "message": "No source found",
+        "message": "The HR policy knowledge base is empty.",
         "results": [],
     }
     assert seen_user == EMPLOYEE
@@ -179,6 +196,7 @@ def test_identity_fields_in_inputs_are_ignored(
 def test_tool_output_text_is_not_written_to_audit(
     tool_store: MockCreditConnector,
     monkeypatch: pytest.MonkeyPatch,
+    tool_audit_records: Callable[[], list[dict[str, Any]]],
 ) -> None:
     secret = b"private-original-file-text"
     policy_id = str(uuid4())
@@ -220,6 +238,75 @@ def test_invalid_inputs_do_not_charge(
     assert tool_store.get_ledger_entries() == []
 
 
+@pytest.mark.parametrize("question", ["Tell me a joke"])
+def test_out_of_scope_search_does_not_execute_or_charge(
+    tool_store: MockCreditConnector,
+    monkeypatch: pytest.MonkeyPatch,
+    question: str,
+) -> None:
+    async def unexpected(*_: Any, **__: Any) -> list:
+        raise AssertionError("Search must not execute")
+
+    monkeypatch.setattr(policies, "search_policies", unexpected)
+    with pytest.raises(runner.ToolInputError):
+        run_tool(EMPLOYEE, "search_policies", {"question": question})
+    assert tool_store.get_ledger_entries() == []
+
+
+def test_client_price_and_complexity_cannot_override_server(
+    tool_store: MockCreditConnector,
+) -> None:
+    for key in ("price", "price_level", "complexity", "authorized"):
+        with pytest.raises(runner.ToolInputError):
+            run_tool(EMPLOYEE, "search_policies", {"question": "leave", key: 0})
+    assert tool_store.get_ledger_entries() == []
+
+
+def test_failed_answer_completion_refunds_charge(
+    tool_store: MockCreditConnector,
+    monkeypatch: pytest.MonkeyPatch,
+    audit_events: list[dict[str, Any]],
+) -> None:
+    async def search(*_: Any, **__: Any) -> list:
+        return [{"text": "policy", "policy_id": str(uuid4()), "policy_name": "Leave",
+                 "version": 1, "page_number": 1}]
+
+    async def fail_answer(_result: dict[str, Any], _request_id: Any) -> dict[str, Any]:
+        raise RuntimeError("generation failed")
+
+    monkeypatch.setattr(policies, "search_policies", search)
+    before = tool_store.get_employee_balance(EMPLOYEE.user_id)["balance"]
+    with pytest.raises(RuntimeError, match="generation failed"):
+        asyncio.run(runner.run_tool(
+            EMPLOYEE, "search_policies", {"question": "leave"}, complete=fail_answer
+        ))
+    assert tool_store.get_employee_balance(EMPLOYEE.user_id)["balance"] == before
+    assert [entry["type"] for entry in tool_store.get_ledger_entries()] == ["charged", "refunded"]
+    usage = [event for event in audit_events if event["event_type"] == "credit_usage"]
+    assert len(usage) == 1
+    assert usage[0]["details"]["status"] == "refunded"
+    assert usage[0]["details"]["customer_credits_charged"] == 0
+
+
+def test_cancelled_execution_refunds_charge(
+    tool_store: MockCreditConnector,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def cancelled_search(*_: Any, **__: Any) -> list:
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(policies, "search_policies", cancelled_search)
+    before = tool_store.get_employee_balance(EMPLOYEE.user_id)["balance"]
+
+    with pytest.raises(asyncio.CancelledError):
+        run_tool(EMPLOYEE, "search_policies", {"question": "leave"})
+
+    assert tool_store.get_employee_balance(EMPLOYEE.user_id)["balance"] == before
+    assert [entry["type"] for entry in tool_store.get_ledger_entries()] == [
+        "charged", "refunded"
+    ]
+
+
 def test_runner_enforces_timeout(
     tool_store: MockCreditConnector,
     monkeypatch: pytest.MonkeyPatch,
@@ -234,7 +321,9 @@ def test_runner_enforces_timeout(
     with pytest.raises(runner.ToolTimeoutError):
         run_tool(EMPLOYEE, "search_policies", {"question": "leave"})
 
-    assert tool_store.get_ledger_entries() == []
+    assert [entry["type"] for entry in tool_store.get_ledger_entries()] == [
+        "charged", "refunded"
+    ]
 
 
 def test_runner_enforces_call_limit_per_request(

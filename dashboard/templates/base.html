@@ -14,6 +14,7 @@
     <div class="identity">
       <span>{{ role_labels[identity.role] }}</span>
       <span class="muted">Company: {{ identity.company_id }}</span>
+      {% if identity.role == 'credit_manager' %}<a href="/login">Switch company</a>{% endif %}
       <form method="post" action="/logout">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <button class="button secondary" type="submit">Logout</button>
@@ -39,4 +40,3 @@
   </main>
 </body>
 </html>
-

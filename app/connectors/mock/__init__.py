@@ -99,6 +99,22 @@ class MockCreditConnector:
             self._write_json(self.companies_path, companies)
             return company.copy()
 
+    def register_employee(self, company_id: str, name: str) -> CompanyEmployeeRecord:
+        with self.transaction():
+            if self.get_company(company_id) is None:
+                raise ConnectorDataError("Company was not found")
+            employees = self._read_json_list(self.employees_path)
+            user_id = f"employee-{uuid4()}"
+            employees.append({
+                "user_id": user_id,
+                "name": name,
+                "company_id": company_id,
+                "role": "employee",
+                "balance": 0,
+            })
+            self._write_json(self.employees_path, employees)
+            return {"id": user_id, "name": name, "role": "employee", "credit_balance": 0}
+
     def list_company_employees(
         self,
         company_id: str,
@@ -125,6 +141,8 @@ class MockCreditConnector:
             )
 
     def save_company_pool(self, company_id: str, balance: int) -> None:
+        if type(balance) is not int or balance < 0:
+            raise ConnectorDataError("Company credit pool cannot be negative")
         with self.transaction():
             companies = self._read_json_list(self.companies_path)
             company = next(
@@ -137,6 +155,8 @@ class MockCreditConnector:
             self._write_json(self.companies_path, companies)
 
     def save_employee_balance(self, user_id: str, balance: int) -> None:
+        if type(balance) is not int or balance < 0:
+            raise ConnectorDataError("Employee credit balance cannot be negative")
         with self.transaction():
             employees = self._read_json_list(self.employees_path)
             employee = next(

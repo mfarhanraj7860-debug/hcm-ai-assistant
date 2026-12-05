@@ -8,6 +8,15 @@
 </div>
 <div class="two-column">
   <section class="panel">
+    <h2>Register employee</h2>
+    <form method="post" action="/employees/register">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label for="employee-name">Employee name</label>
+      <input id="employee-name" name="name" maxlength="200" required>
+      <button class="button" type="submit">Register</button>
+    </form>
+  </section>
+  <section class="panel">
     <h2>Assign credits</h2>
     <form method="post" action="/credits/assign">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -18,6 +27,9 @@
         <option value="{{ employee.id }}">{{ employee.name }} · {{ employee.credit_balance }} credits</option>
         {% endfor %}
       </select>
+      {% if not employees|selectattr('role', 'equalto', 'employee')|list %}
+      <p class="muted">Register an employee first to assign credits.</p>
+      {% endif %}
       <label for="amount">Amount</label>
       <input id="amount" name="amount" type="number" min="1" step="1" required>
       <button class="button" type="submit">Assign</button>
@@ -29,6 +41,7 @@
       <thead><tr><th>Name</th><th>ID</th><th>Role</th><th>Balance</th></tr></thead>
       <tbody>{% for employee in employees %}<tr><td>{{ employee.name }}</td><td><code>{{ employee.id }}</code></td><td>{{ employee.role }}</td><td>{{ employee.credit_balance }}</td></tr>{% endfor %}</tbody>
     </table></div>
+    {% if not employees %}<p class="muted">No employees are registered yet.</p>{% endif %}
   </section>
 </div>
 {% else %}
@@ -44,4 +57,3 @@
   {% else %}<p class="muted">No credit moves are available.</p>{% endif %}
 </section>
 {% endblock %}
-

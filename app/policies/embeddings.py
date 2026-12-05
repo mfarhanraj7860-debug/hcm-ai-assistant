@@ -1,5 +1,6 @@
 """Single boundary for creating policy text embeddings."""
 
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
 import inspect
 import math
@@ -23,6 +24,8 @@ _TASK_TYPES: dict[EmbeddingInputType, str] = {
     "document": "RETRIEVAL_DOCUMENT",
     "question": "RETRIEVAL_QUERY",
 }
+_QUERY_CACHE: OrderedDict[tuple[str, int, str], list[float]] = OrderedDict()
+_QUERY_CACHE_SIZE = 256
 
 
 class EmbeddingError(RuntimeError):
@@ -44,6 +47,13 @@ async def embed_texts(
         return []
 
     settings = get_settings()
+    cache_key = (
+        (settings.gemini_embedding_model, settings.gemini_embedding_dimensions, clean_texts[0])
+        if embedder is None and input_type == "question" and len(clean_texts) == 1 else None
+    )
+    if cache_key is not None and cache_key in _QUERY_CACHE:
+        _QUERY_CACHE.move_to_end(cache_key)
+        return [_QUERY_CACHE[cache_key][:]]
     if embedder is None:
         raw_vectors = await _embed_with_gemini(clean_texts, input_type, settings)
     else:
@@ -51,7 +61,13 @@ async def embed_texts(
         if inspect.isawaitable(raw_vectors):
             raw_vectors = await raw_vectors
 
-    return _validate_vectors(raw_vectors, len(clean_texts), settings)
+    vectors = _validate_vectors(raw_vectors, len(clean_texts), settings)
+    if cache_key is not None:
+        _QUERY_CACHE[cache_key] = vectors[0][:]
+        _QUERY_CACHE.move_to_end(cache_key)
+        if len(_QUERY_CACHE) > _QUERY_CACHE_SIZE:
+            _QUERY_CACHE.popitem(last=False)
+    return vectors
 
 
 async def ensure_embedding_column_size() -> None:
@@ -109,6 +125,8 @@ async def _embed_with_gemini(
             return _validate_vectors(raw_vectors, len(texts), settings)
         except (EmbeddingError, httpx.HTTPError, ValueError, TypeError) as error:
             last_error = error
+            if isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 429:
+                break
 
     raise EmbeddingError(
         "Gemini embedding request failed after one retry"

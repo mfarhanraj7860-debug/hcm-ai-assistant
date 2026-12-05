@@ -3,6 +3,18 @@
   const messages = document.getElementById("chat-messages");
   const questionInput = document.getElementById("chat-question");
   if (!form || !messages || !questionInput) return;
+  const history = Array.from(messages.querySelectorAll(".chat-turn")).map((box) => ({
+    role: box.classList.contains("user-turn") ? "user" : "assistant",
+    content: box.querySelector("p")?.textContent || "",
+  }));
+  if (history.length && history[history.length - 1].role === "user") history.pop();
+
+  form.querySelectorAll("[data-example]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      questionInput.value = chip.dataset.example;
+      questionInput.focus();
+    });
+  });
 
   function turn(label, text, className, source) {
     const box = document.createElement("div");
@@ -31,6 +43,10 @@
     button.disabled = true;
     const payload = new FormData(form);
     payload.set("question", question);
+    payload.set("history", JSON.stringify(history.slice(-4).map((message) => ({
+      role: message.role,
+      content: message.content.slice(0, 500),
+    }))));
     turn("You", question, "user-turn");
     questionInput.value = "";
     const pending = turn("Assistant", "Searching active policies…", "assistant-turn");
@@ -48,8 +64,14 @@
       const html = new DOMParser().parseFromString(await response.text(), "text/html");
       const reply = html.querySelector("#chat-messages .assistant-turn");
       const error = html.querySelector(".alert.error");
-      if (reply) pending.replaceWith(reply);
-      else pending.querySelector("p").textContent = error?.textContent || "The search could not complete. Please try again.";
+      if (reply) {
+        pending.replaceWith(reply);
+        history.push({ role: "user", content: question });
+        history.push({ role: "assistant", content: reply.querySelector("p")?.textContent || "" });
+        if (history.length > 4) history.splice(0, history.length - 4);
+      } else {
+        pending.querySelector("p").textContent = error?.textContent || "The search could not complete. Please try again.";
+      }
     } catch (_) {
       pending.querySelector("p").textContent = "The search could not complete. Please try again.";
     } finally {

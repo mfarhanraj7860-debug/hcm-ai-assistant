@@ -16,6 +16,15 @@ class Settings(BaseSettings):
     dashboard_origin: AnyHttpUrl
     policy_max_file_bytes: int = Field(default=10_000_000, gt=0)
     policy_similarity_cutoff: float = Field(default=0.66, ge=-1.0, le=1.0)
+    policy_keyword_overlap_cutoff: float = Field(default=0.5, ge=0.0, le=1.0)
+    rag_debug: bool = False
+    rag_llm_rerank: bool = True
+    rag_rerank_timeout_seconds: float = Field(default=10.0, gt=0)
+    rag_rerank_reserve_seconds: float = Field(default=5.0, ge=0)
+    rag_rrf_k: int = Field(default=60, gt=0)
+    rag_bm25_k1: float = Field(default=1.2, gt=0)
+    rag_bm25_b: float = Field(default=0.75, ge=0, le=1)
+    rag_topic_boost: float = Field(default=0.005, ge=0)
     gemini_api_key: SecretStr | None = None
     gemini_embedding_model: str = "gemini-embedding-001"
     gemini_embedding_dimensions: int = Field(default=768, gt=0)
@@ -23,7 +32,7 @@ class Settings(BaseSettings):
     gemini_generation_model: str = "gemini-3.5-flash-lite"
     gemini_generation_timeout_seconds: float = Field(default=20.0, gt=0)
     tool_call_limit_per_request: int = Field(default=5, gt=0)
-    tool_timeout_seconds: float = Field(default=10.0, gt=0)
+    tool_timeout_seconds: float = Field(default=35.0, gt=0)
 
     model_config = SettingsConfigDict(
         env_file=".env",

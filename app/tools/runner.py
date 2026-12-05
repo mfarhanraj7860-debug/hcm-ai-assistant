@@ -11,8 +11,10 @@ from pydantic import BaseModel, ValidationError
 
 from app.audit import log_event
 from app.auth import Action, Identity, can
+from app.agent.classification import classify_question
 from app.config import get_settings
-from app.credits import charge, check_balance
+from app.credits import InsufficientCredits, charge, refund
+from app.credits.pricing import INTENT_MODULE, complexity_for_intent
 from app.tools import get_policy_document as document_tool
 from app.tools import search_policies as search_tool
 
@@ -74,7 +76,6 @@ Executor = Callable[[Identity, Any], Awaitable[dict[str, Any]]]
 @dataclass(frozen=True)
 class ToolSpec:
     action: Action
-    price_level: str
     validate: Validator
     execute: Executor
 
@@ -82,13 +83,11 @@ class ToolSpec:
 IMPLEMENTED_TOOLS = {
     "search_policies": ToolSpec(
         action=Action.SEARCH_POLICIES,
-        price_level=search_tool.PRICE_LEVEL,
         validate=search_tool.validate_inputs,
         execute=search_tool.run,
     ),
     "get_policy_document": ToolSpec(
         action=Action.READ_POLICY_DOCUMENT,
-        price_level=document_tool.PRICE_LEVEL,
         validate=document_tool.validate_inputs,
         execute=document_tool.run,
     ),
@@ -99,6 +98,8 @@ async def run_tool(
     user: Identity,
     tool_name: str,
     inputs: Mapping[str, Any],
+    *,
+    complete: Callable[[dict[str, Any], UUID], Awaitable[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Run one allowed tool with permission, credit, timeout, and audit checks."""
 
@@ -111,7 +112,7 @@ async def run_tool(
 
     spec = IMPLEMENTED_TOOLS.get(tool_name)
     if spec is not None:
-        price_level = spec.price_level
+        price_level = complexity_for_intent(tool_name)
 
     settings = get_settings()
     calls = _call_count.get() + 1
@@ -142,38 +143,70 @@ async def run_tool(
         await _audit_tool(user, request_id, tool_name, "denied", price_level)
         raise ToolInputError("Tool inputs are invalid") from error
 
+    if tool_name == "search_policies":
+        classification = classify_question(validated_inputs.question)
+        if classification.intent != tool_name or classification.status not in {"supported", "catalog"}:
+            await _audit_tool(user, request_id, tool_name, "denied", price_level)
+            raise ToolInputError("Question is outside supported policy search")
+
     try:
-        has_credits = check_balance(user, price_level)
+        debit = await charge(user, tool_name, price_level, request_id=request_id)
+    except InsufficientCredits as error:
+        await _audit_tool(user, request_id, tool_name, "denied", price_level)
+        raise ToolCreditError("Not enough credits") from error
     except Exception:
         await _audit_tool(user, request_id, tool_name, "error", price_level)
         raise
-    if not has_credits:
-        await _audit_tool(user, request_id, tool_name, "denied", price_level)
-        raise ToolCreditError("Not enough credits")
 
     try:
         async with asyncio.timeout(settings.tool_timeout_seconds):
             output = await spec.execute(user, validated_inputs)
+        if complete is not None:
+            output = await complete(output, request_id)
     except TimeoutError as error:
+        await refund(user, debit["id"], request_id=request_id)
+        await _audit_usage(user, request_id, tool_name, price_level, debit["amount"], "refunded")
         await _audit_tool(user, request_id, tool_name, "error", price_level)
         raise ToolTimeoutError("Tool execution timed out") from error
-    except Exception:
+    except (Exception, asyncio.CancelledError):
+        await refund(user, debit["id"], request_id=request_id)
+        await _audit_usage(user, request_id, tool_name, price_level, debit["amount"], "refunded")
         await _audit_tool(user, request_id, tool_name, "error", price_level)
         raise
 
     try:
-        await charge(
-            user,
-            tool_name,
-            price_level,
-            request_id=request_id,
-        )
-    except Exception:
-        await _audit_tool(user, request_id, tool_name, "error", price_level)
+        await _audit_usage(user, request_id, tool_name, price_level, debit["amount"], "completed")
+        await _audit_tool(user, request_id, tool_name, "success", price_level)
+    except (Exception, asyncio.CancelledError):
+        await refund(user, debit["id"], request_id=request_id)
         raise
-
-    await _audit_tool(user, request_id, tool_name, "success", price_level)
     return output
+
+
+async def _audit_usage(
+    user: Identity,
+    request_id: UUID,
+    intent: str,
+    complexity: str,
+    amount: int,
+    status: str,
+) -> None:
+    await log_event(
+        request_id=request_id,
+        user_id=user.user_id,
+        company_id=user.company_id,
+        role=user.role.value,
+        event_type="credit_usage",
+        action=intent,
+        result="success" if status == "completed" else "error",
+        details={
+            "status": status,
+            "module": INTENT_MODULE[intent],
+            "intent": intent,
+            "complexity": complexity,
+            "customer_credits_charged": amount if status == "completed" else 0,
+        },
+    )
 
 
 async def _audit_tool(

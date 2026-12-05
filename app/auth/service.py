@@ -14,6 +14,7 @@ class Identity(BaseModel):
     user_id: str
     company_id: str
     role: Role
+    display_name: str | None = None
 
 
 async def get_identity(

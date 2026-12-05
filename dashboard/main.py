@@ -1,6 +1,7 @@
 """Server-rendered FastAPI dashboard for administrative workflows."""
 
 from dataclasses import dataclass
+import json
 import secrets
 from pathlib import Path
 from typing import Annotated, Any
@@ -41,6 +42,7 @@ SAFE_NOTICES = {
     "company_registered": "Company registered.",
     "credits_added": "Credits added to the company pool.",
     "credits_assigned": "Credits assigned to the employee.",
+    "employee_registered": "Employee registered. You can now assign credits.",
     "policy_activated": "Policy activated.",
     "policy_uploaded": "Policy uploaded as a draft.",
 }
@@ -88,23 +90,46 @@ def create_app(
 def _register_routes(dashboard: FastAPI) -> None:
     @dashboard.get("/login", response_class=HTMLResponse)
     async def login_page(request: Request) -> Response:
-        return _render(request, "login.html", page_title="Development login")
+        companies = await _development_companies(request)
+        employees = await _development_employees(request)
+        return _render(
+            request, "login.html", page_title="Development login",
+            companies=companies, employees=employees,
+        )
 
     @dashboard.post("/login", response_class=HTMLResponse)
     async def login(
         request: Request,
         token: Annotated[str, Form()],
         csrf_token: Annotated[str, Form()],
+        company_id: Annotated[str, Form()] = "",
+        employee_id: Annotated[str, Form()] = "",
     ) -> Response:
         _check_csrf(request, csrf_token)
         candidate = token.strip()
-        if not candidate:
+        selected_company = company_id.strip()
+        selected_employee = employee_id.strip()
+        if candidate == "credit-manager" and selected_company:
+            candidate = f"credit-manager:{selected_company}"
+        elif candidate == "employee" and selected_employee:
+            candidate = f"employee:{selected_employee}"
+        if (
+            not candidate
+            or (selected_employee and not candidate.startswith("employee:"))
+            or (candidate == "employee" and selected_company)
+        ):
             return _render(
                 request,
                 "login.html",
                 status_code=401,
                 page_title="Development login",
-                error="The development token was refused.",
+                error=(
+                    "Choose a registered employee for this company."
+                    if candidate == "employee" and selected_company
+                    else "The development token was refused."
+                ),
+                companies=await _development_companies(request),
+                employees=await _development_employees(request),
             )
         try:
             response = await request_agent(request, "GET", "/me", candidate)
@@ -115,6 +140,8 @@ def _register_routes(dashboard: FastAPI) -> None:
                 status_code=503,
                 page_title="Development login",
                 error=SAFE_MESSAGES["service_unavailable"],
+                companies=await _development_companies(request),
+                employees=await _development_employees(request),
             )
         if response.status_code >= 500:
             return _render(
@@ -123,15 +150,24 @@ def _register_routes(dashboard: FastAPI) -> None:
                 status_code=503,
                 page_title="Development login",
                 error=SAFE_MESSAGES["service_unavailable"],
+                companies=await _development_companies(request),
+                employees=await _development_employees(request),
             )
         identity = _read_identity(response)
-        if identity is None:
+        if identity is None or (
+            selected_company
+            and (identity["role"] not in {"credit_manager", "employee"} or identity["company_id"] != selected_company)
+        ) or (
+            selected_employee and (identity["role"] != "employee" or identity["user_id"] != selected_employee)
+        ):
             return _render(
                 request,
                 "login.html",
                 status_code=401,
                 page_title="Development login",
                 error="The development token was refused.",
+                companies=await _development_companies(request),
+                employees=await _development_employees(request),
             )
 
         redirect = RedirectResponse("/", status_code=303)
@@ -310,6 +346,31 @@ def _register_routes(dashboard: FastAPI) -> None:
             notice=None if error else "credits_assigned",
         )
 
+    @dashboard.post("/employees/register")
+    async def register_employee(
+        request: Request,
+        name: Annotated[str, Form()],
+        csrf_token: Annotated[str, Form()],
+    ) -> Response:
+        session = await _authenticated_session(request)
+        _require_role(session, "credit_manager")
+        _check_csrf(request, csrf_token)
+        clean_name = name.strip()
+        if not clean_name or len(clean_name) > 200:
+            return _redirect("/credits", error="bad_input")
+        error = await _send_json(
+            request,
+            session,
+            "POST",
+            "/company/employees",
+            {"name": clean_name},
+        )
+        return _redirect(
+            "/credits",
+            error=error,
+            notice=None if error else "employee_registered",
+        )
+
     @dashboard.get("/policies", response_class=HTMLResponse)
     async def policies(request: Request) -> Response:
         session = await _authenticated_session(request)
@@ -424,6 +485,7 @@ def _register_routes(dashboard: FastAPI) -> None:
         request: Request,
         question: Annotated[str, Form()],
         csrf_token: Annotated[str, Form()],
+        history: Annotated[str, Form()] = "[]",
     ) -> Response:
         session = await _authenticated_session(request)
         _check_csrf(request, csrf_token)
@@ -434,11 +496,24 @@ def _register_routes(dashboard: FastAPI) -> None:
                 page_title="Chat", error=SAFE_MESSAGES["bad_input"],
                 status_code=422,
             )
+        try:
+            messages = json.loads(history)
+            if not isinstance(messages, list):
+                raise ValueError
+            messages = [
+                {"role": message["role"], "content": message["content"][:500]}
+                for message in messages[-4:]
+                if isinstance(message, dict)
+                and message.get("role") in {"user", "assistant"}
+                and isinstance(message.get("content"), str)
+            ]
+        except (ValueError, TypeError):
+            messages = []
         upstream = None
         try:
             upstream = await request_agent(
                 request, "POST", "/chat/ask", session.token,
-                json={"question": question},
+                json={"question": question, "history": messages},
             )
         except AgentUnavailable:
             error = "service_unavailable"
@@ -538,6 +613,49 @@ async def _authenticated_session(request: Request) -> DashboardSession:
     if identity is None:
         raise LoginRequired
     return DashboardSession(token=token, identity=identity)
+
+
+async def _development_companies(request: Request) -> list[dict[str, str]]:
+    """Read the mock-only company choices without exposing the test token in HTML."""
+
+    try:
+        response = await request_agent(request, "GET", "/dev/companies", "credit-manager")
+        if response.status_code != 200:
+            return []
+        companies = response.json()
+    except (AgentUnavailable, ValueError):
+        return []
+    if not isinstance(companies, list):
+        return []
+    return [
+        {"id": company["id"], "name": company["name"]}
+        for company in companies
+        if isinstance(company, dict)
+        and isinstance(company.get("id"), str)
+        and isinstance(company.get("name"), str)
+    ]
+
+
+async def _development_employees(request: Request) -> list[dict[str, str]]:
+    """Read mock-only employee choices for the development login form."""
+
+    try:
+        response = await request_agent(request, "GET", "/dev/employees", "credit-manager")
+        if response.status_code != 200:
+            return []
+        employees = response.json()
+    except (AgentUnavailable, ValueError):
+        return []
+    if not isinstance(employees, list):
+        return []
+    return [
+        {"id": employee["id"], "name": employee["name"], "company_id": employee["company_id"]}
+        for employee in employees
+        if isinstance(employee, dict)
+        and isinstance(employee.get("id"), str)
+        and isinstance(employee.get("name"), str)
+        and isinstance(employee.get("company_id"), str)
+    ]
 
 
 def _read_identity(response: httpx.Response) -> dict[str, str] | None:
@@ -696,4 +814,3 @@ def _notice(request: Request) -> str | None:
 
 
 app = create_app()
-

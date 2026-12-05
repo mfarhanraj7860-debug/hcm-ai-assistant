@@ -7,6 +7,7 @@ Permission table:
 | ask_policy_question    | yes      | yes            | yes           |
 | view_own_data          | yes      | yes            | yes           |
 | assign_credits         | no       | yes            | no            |
+| register_employee      | no       | yes            | no            |
 | register_company       | no       | no             | yes           |
 | give_company_credits   | no       | no             | yes           |
 | view_credit_pool       | no       | yes            | yes           |
@@ -29,6 +30,7 @@ class Action(StrEnum):
     ASK_POLICY_QUESTION = "ask_policy_question"
     VIEW_OWN_DATA = "view_own_data"
     ASSIGN_CREDITS = "assign_credits"
+    REGISTER_EMPLOYEE = "register_employee"
     REGISTER_COMPANY = "register_company"
     GIVE_COMPANY_CREDITS = "give_company_credits"
     VIEW_CREDIT_POOL = "view_credit_pool"
@@ -57,6 +59,7 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Action]] = {
             Action.ASK_POLICY_QUESTION,
             Action.VIEW_OWN_DATA,
             Action.ASSIGN_CREDITS,
+            Action.REGISTER_EMPLOYEE,
             Action.VIEW_CREDIT_POOL,
             Action.VIEW_CREDIT_LEDGER,
             Action.VIEW_CREDIT_PRICES,

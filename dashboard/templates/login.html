@@ -8,8 +8,31 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label for="token">Fake token</label>
     <input id="token" name="token" type="password" autocomplete="off" required>
+    {% if companies %}
+    <label for="company_id">Company</label>
+    <select id="company_id" name="company_id">
+      <option value="">Default company</option>
+      {% for company in companies %}
+      <option value="{{ company.id }}">{{ company.name }}</option>
+      {% endfor %}
+    </select>
+    <p class="muted">Choose a company for a credit manager or a registered employee. Leave it blank for product-owner or the default demo employee.</p>
+    {% endif %}
+    {% if employees %}
+    <label for="employee_id">Registered employee</label>
+    <select id="employee_id" name="employee_id">
+      <option value="">None</option>
+      {% for company in companies %}
+      <optgroup label="{{ company.name }}">
+        {% for employee in employees if employee.company_id == company.id %}
+        <option value="{{ employee.id }}">{{ employee.name }}</option>
+        {% endfor %}
+      </optgroup>
+      {% endfor %}
+    </select>
+    <p class="muted">With the employee token, choose the employee who should sign in.</p>
+    {% endif %}
     <button class="button" type="submit">Sign in</button>
   </form>
 </section>
 {% endblock %}
-

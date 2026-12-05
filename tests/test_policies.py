@@ -19,6 +19,7 @@ from app.policies import (
     PolicyPermissionDenied,
     PolicyUpload,
     activate_policy,
+    active_policy_catalog,
     active_pdf_policies,
     get_policy_document,
     search_policies,
@@ -58,7 +59,7 @@ def fake_embedder(texts: list[str]) -> list[list[float]]:
     vectors: list[list[float]] = []
     for text in texts:
         normalized = text.lower()
-        if "leave" in normalized or "vacation" in normalized:
+        if "leave" in normalized or "vacation" in normalized or "annual" in normalized:
             category = 0
         elif "security" in normalized or "password" in normalized:
             category = 1
@@ -185,7 +186,7 @@ def test_upload_splits_and_saves_file_and_chunks() -> None:
 
     assert policy["status"] == "draft"
     assert policy["version"] == 1
-    assert len(chunks) == 3
+    assert len(chunks) == 4
     assert all(chunk["page_number"] == 1 for chunk in chunks)
     assert document["content"] == original.content
     assert document["file_name"] == "policy.docx"
@@ -212,6 +213,20 @@ def test_policy_chunks_separate_numbered_sections() -> None:
     ]
 
 
+def test_faq_chunks_keep_header_policy_id_despite_cross_reference() -> None:
+    from app.policies.documents import split_pages
+
+    page = (
+        "HR-POL-01: Employment\n7. Frequently Asked Questions\n"
+        "Q: How long is probation? 3 months.\n"
+        "Q: Can I take leave? See HR-POL-04."
+    )
+    chunks = split_pages([(1, page)], policy_name="Employment")
+    faq = [text for _, text in chunks if "Q:" in text]
+    assert len(faq) == 2
+    assert all(text.startswith("HR-POL-01 |") for text in faq)
+
+
 def test_pdf_upload_extracts_searchable_text() -> None:
     policy = run(
         upload_policy(
@@ -233,8 +248,37 @@ def test_pdf_upload_extracts_searchable_text() -> None:
         )
     )
 
-    assert results[0]["text"] == "leave vacation"
+    assert results[0]["text"].endswith("leave vacation")
     assert results[0]["page_number"] == 1
+
+
+def test_combined_pdf_catalog_discovers_ten_indexed_policy_sections() -> None:
+    codes = " ".join(f"HR-POL-{number:02d}" for number in range(1, 11))
+    policy = run(upload_policy(
+        MANAGER_A, "company-a", "Combined HR manual",
+        pdf_upload(codes, "combined.pdf"), embedder=fake_embedder,
+    ))
+    run(activate_policy(MANAGER_A, policy["id"]))
+
+    catalog = run(active_policy_catalog(EMPLOYEE_A))
+    assert [item["policy_code"] for item in catalog] == [
+        f"HR-POL-{number:02d}" for number in range(1, 11)
+    ]
+
+
+def test_probation_retrieval_keeps_canonical_policy_id() -> None:
+    policy = run(upload_policy(
+        MANAGER_A, "company-a", "Employment",
+        pdf_upload("HR-POL-01 Employment and probation. 3. Probation Period: 3 months.", "HR-POL-01.pdf"),
+        embedder=fake_embedder,
+    ))
+    run(activate_policy(MANAGER_A, policy["id"]))
+
+    matches = run(search_policies(
+        EMPLOYEE_A, "What is the probation period?", 5, embedder=fake_embedder,
+    ))
+    assert matches[0]["policy_code"] == "HR-POL-01"
+    assert "3 months" in matches[0]["text"]
 
 
 def test_pdf_overview_uses_only_active_company_files() -> None:
@@ -413,8 +457,8 @@ def test_semantic_paraphrase_matches_without_admitting_unrelated_question() -> N
         vectors = []
         for text in texts:
             similarity = (
-                0.68 if text.startswith("How much vacation")
-                else 0.65 if text.startswith("Can I bring")
+                0.68 if text.startswith("annual")
+                else 0.65 if text.startswith("bring")
                 else 1.0
             )
             vectors.append(
@@ -461,7 +505,7 @@ def test_search_results_include_source_fields() -> None:
     assert results[0]["policy_name"] == "Leave handbook"
     assert results[0]["version"] == 1
     assert results[0]["page_number"] == 1
-    assert results[0]["text"] == "leave vacation"
+    assert results[0]["text"].endswith("leave vacation")
 
 
 def test_question_naming_policy_finds_it_below_similarity_cutoff() -> None:
@@ -480,7 +524,7 @@ def test_question_naming_policy_finds_it_below_similarity_cutoff() -> None:
 
     assert len(results) == 1
     assert results[0]["policy_id"] == policy["id"]
-    assert results[0]["text"] == "Employees receive seven paid sick days."
+    assert results[0]["text"].endswith("Employees receive seven paid sick days.")
 
 
 def test_question_finds_sick_leave_inside_broader_policy() -> None:
@@ -506,7 +550,7 @@ def test_question_finds_sick_leave_inside_broader_policy() -> None:
 
     assert len(results) == 1
     assert results[0]["policy_id"] == policy["id"]
-    assert results[0]["text"] == "Sick leave 10 paid working days."
+    assert results[0]["text"].endswith("Sick leave 10 paid working days.")
 
 
 def test_roman_urdu_question_finds_annual_leave() -> None:
@@ -532,7 +576,7 @@ def test_roman_urdu_question_finds_annual_leave() -> None:
 
     assert len(results) == 1
     assert results[0]["policy_id"] == policy["id"]
-    assert results[0]["text"] == "Annual leave 20 paid working days."
+    assert results[0]["text"].endswith("Annual leave 20 paid working days.")
 
 
 def test_policy_audit_details_do_not_contain_file_text() -> None:

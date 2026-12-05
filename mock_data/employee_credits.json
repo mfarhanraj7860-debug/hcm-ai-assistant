@@ -47,5 +47,19 @@
     "company_id": "platform",
     "role": "product_owner",
     "balance": 0
+  },
+  {
+    "user_id": "employee-7678e2b7-adee-4b82-83c7-921cbcb353c0",
+    "name": "Farhan",
+    "company_id": "company-27fdbacd-e9fb-47bb-a3d1-4e55bef589c1",
+    "role": "employee",
+    "balance": 982
+  },
+  {
+    "user_id": "employee-51ec8d18-80b1-45f7-8092-36fffe4e909c",
+    "name": "asad",
+    "company_id": "company-27fdbacd-e9fb-47bb-a3d1-4e55bef589c1",
+    "role": "employee",
+    "balance": 0
   }
 ]

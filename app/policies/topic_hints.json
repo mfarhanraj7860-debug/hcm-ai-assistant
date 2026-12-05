@@ -1,0 +1,12 @@
+{
+  "HR-POL-01": ["employment", "probation", "confirmation"],
+  "HR-POL-02": ["working", "hours", "attendance", "shift"],
+  "HR-POL-03": ["late", "lateness", "grace", "fine", "penalty"],
+  "HR-POL-04": ["leave", "annual", "sick", "casual", "vacation"],
+  "HR-POL-05": ["salary", "payment", "daily", "gross"],
+  "HR-POL-06": ["deduction", "tax", "eobi"],
+  "HR-POL-07": ["appraisal", "performance", "review"],
+  "HR-POL-08": ["increment", "bonus", "promotion"],
+  "HR-POL-09": ["overtime", "allowance", "allowances", "expense", "expenses", "reimbursement"],
+  "HR-POL-10": ["resignation", "termination", "notice", "conduct", "disciplinary", "exit", "gratuity"]
+}

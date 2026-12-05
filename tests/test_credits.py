@@ -1,16 +1,18 @@
 """Tests for credit data access and business rules."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 import shutil
 from typing import Any
+from uuid import uuid4
 
 import pytest
 
 import app.credits.rules as credit_rules
 from app.auth import Identity, Role
-from app.connectors.mock import MockCreditConnector
+from app.connectors.mock import ConnectorDataError, MockCreditConnector
 from app.credits import (
     AlreadyRefunded,
     InsufficientCredits,
@@ -85,7 +87,7 @@ def test_credit_lifecycle_balances_ledger_and_audit(
     assert company_total(connector, "company-a") == starting_total + 10
     ledger_snapshots.append(deepcopy(connector.get_ledger_entries()))
 
-    charge_entry = run(credit_rules.charge(employee, "answer_question", "Simple"))
+    charge_entry = run(credit_rules.charge(employee, "get_leave_balance", "Simple"))
     assert company_total(connector, "company-a") == starting_total + 9
     ledger_snapshots.append(deepcopy(connector.get_ledger_entries()))
 
@@ -126,6 +128,28 @@ def test_cannot_assign_more_than_company_pool(
     assert connector.get_employee_balance("employee-a1") == employee_before
     assert connector.get_ledger_entries() == []
     assert audit_events == []
+
+
+def test_concurrent_assignments_cannot_overspend_company_pool(
+    credit_store: tuple[MockCreditConnector, list[dict[str, Any]]],
+) -> None:
+    connector, _ = credit_store
+    connector.save_company_pool("company-a", 2)
+    manager = user("manager-a", "company-a", Role.CREDIT_MANAGER)
+
+    def attempt(employee_id: str) -> str:
+        try:
+            run(credit_rules.assign_credits(manager, employee_id, 2))
+            return "assigned"
+        except InsufficientCredits:
+            return "denied"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(attempt, ("employee-a1", "employee-a2")))
+
+    assert sorted(outcomes) == ["assigned", "denied"]
+    assert connector.get_company("company-a")["credit_pool"] == 0
+    assert len(connector.get_ledger_entries()) == 1
 
 
 def test_employee_cannot_assign_credits(
@@ -189,7 +213,7 @@ def test_charge_fails_without_enough_credits(
     employee = user("employee-a2", "company-a", Role.EMPLOYEE)
 
     with pytest.raises(InsufficientCredits):
-        run(credit_rules.charge(employee, "answer_question", "Heavy"))
+        run(credit_rules.charge(employee, "create_export_job", "Complex"))
 
     assert connector.get_employee_balance("employee-a2")["balance"] == 0
     assert connector.get_ledger_entries() == []
@@ -203,7 +227,7 @@ def test_refund_works_once_only(
     employee = user("employee-a1", "company-a", Role.EMPLOYEE)
     balance_before = connector.get_employee_balance("employee-a1")["balance"]
 
-    charge_entry = run(credit_rules.charge(employee, "answer_question", "Standard"))
+    charge_entry = run(credit_rules.charge(employee, "search_policies", "Standard"))
     run(credit_rules.refund(employee, charge_entry["id"]))
 
     assert connector.get_employee_balance("employee-a1")["balance"] == balance_before
@@ -214,6 +238,257 @@ def test_refund_works_once_only(
 
     assert connector.get_employee_balance("employee-a1")["balance"] == balance_before
     assert len(connector.get_ledger_entries()) == 2
+
+
+def test_charge_request_id_is_idempotent(
+    credit_store: tuple[MockCreditConnector, list[dict[str, Any]]],
+) -> None:
+    connector, _ = credit_store
+    employee = user("employee-a1", "company-a", Role.EMPLOYEE)
+    request_id = uuid4()
+    before = connector.get_employee_balance(employee.user_id)["balance"]
+
+    first = run(credit_rules.charge(employee, "search_policies", "Standard", request_id=request_id))
+    second = run(credit_rules.charge(employee, "search_policies", "Standard", request_id=request_id))
+
+    assert first == second
+    assert connector.get_employee_balance(employee.user_id)["balance"] == before - 2
+    assert len(connector.get_ledger_entries()) == 1
+    with pytest.raises(credit_rules.CreditError):
+        run(credit_rules.charge(employee, "get_policy_document", "Standard", request_id=request_id))
+    run(credit_rules.refund(employee, first["id"]))
+    with pytest.raises(credit_rules.CreditError):
+        run(credit_rules.charge(employee, "search_policies", "Standard", request_id=request_id))
+
+
+def test_allocation_and_assignment_retries_do_not_move_credits_twice(
+    credit_store: tuple[MockCreditConnector, list[dict[str, Any]]],
+) -> None:
+    connector, _ = credit_store
+    owner = user("product-owner", "platform", Role.PRODUCT_OWNER)
+    manager = user("manager-a", "company-a", Role.CREDIT_MANAGER)
+    allocation_id, assignment_id = uuid4(), uuid4()
+    pool_before = connector.get_company("company-a")["credit_pool"]
+    employee_before = connector.get_employee_balance("employee-a2")["balance"]
+
+    given = run(credit_rules.give_company_credits(owner, "company-a", 4, request_id=allocation_id))
+    assert run(credit_rules.give_company_credits(owner, "company-a", 4, request_id=allocation_id)) == given
+    assigned = run(credit_rules.assign_credits(manager, "employee-a2", 3, request_id=assignment_id))
+    assert run(credit_rules.assign_credits(manager, "employee-a2", 3, request_id=assignment_id)) == assigned
+
+    assert connector.get_company("company-a")["credit_pool"] == pool_before + 1
+    assert connector.get_employee_balance("employee-a2")["balance"] == employee_before + 3
+    assert len(connector.get_ledger_entries()) == 2
+    with pytest.raises(credit_rules.CreditError):
+        run(credit_rules.assign_credits(manager, "employee-a2", 4, request_id=assignment_id))
+    with pytest.raises(credit_rules.CreditError):
+        run(credit_rules.give_company_credits(owner, "company-b", 4, request_id=allocation_id))
+
+
+def test_known_operation_rejects_client_selected_lower_price(
+    credit_store: tuple[MockCreditConnector, list[dict[str, Any]]],
+) -> None:
+    connector, _ = credit_store
+    employee = user("employee-a1", "company-a", Role.EMPLOYEE)
+    before = connector.get_employee_balance(employee.user_id)
+
+    with pytest.raises(credit_rules.CreditError):
+        run(credit_rules.charge(employee, "search_policies", "Simple"))
+
+    assert connector.get_employee_balance(employee.user_id) == before
+    assert connector.get_ledger_entries() == []
+
+
+@pytest.mark.parametrize(
+    ("action", "level"),
+    [
+        ("get_leave_balance", "Simple"),
+        ("search_policies", "Standard"),
+        ("create_export_job", "Complex"),
+    ],
+)
+def test_charge_uses_fixed_price_for_each_complexity(
+    credit_store: tuple[MockCreditConnector, list[dict[str, Any]]],
+    action: str,
+    level: str,
+) -> None:
+    connector, _ = credit_store
+    employee = user("employee-a1", "company-a", Role.EMPLOYEE)
+    configured_price = connector.get_price_list()[level]
+    connector.save_employee_balance(employee.user_id, configured_price)
+
+    entry = run(credit_rules.charge(employee, action, level))
+
+    assert entry["amount"] == configured_price
+    assert entry["intent"] == action
+    assert entry["complexity"] == level
+    assert connector.get_employee_balance(employee.user_id)["balance"] == 0
+
+
+def test_other_employee_cannot_refund_charge(
+    credit_store: tuple[MockCreditConnector, list[dict[str, Any]]],
+) -> None:
+    connector, _ = credit_store
+    employee = user("employee-a1", "company-a", Role.EMPLOYEE)
+    other = user("employee-a2", "company-a", Role.EMPLOYEE)
+    cross_company = user("employee-b1", "company-b", Role.EMPLOYEE)
+    entry = run(credit_rules.charge(employee, "search_policies", "Standard"))
+    before = connector.get_employee_balance(employee.user_id)
+
+    for requester in (other, cross_company):
+        with pytest.raises(PermissionDenied):
+            run(credit_rules.refund(requester, entry["id"]))
+
+    assert connector.get_employee_balance(employee.user_id) == before
+    assert [item["type"] for item in connector.get_ledger_entries()] == ["charged"]
+
+
+def test_unknown_operation_is_not_charged(
+    credit_store: tuple[MockCreditConnector, list[dict[str, Any]]],
+) -> None:
+    connector, _ = credit_store
+    employee = user("employee-a1", "company-a", Role.EMPLOYEE)
+    before = connector.get_employee_balance(employee.user_id)
+
+    with pytest.raises(credit_rules.CreditError, match="no configured credit price"):
+        run(credit_rules.charge(employee, "unclassified_operation", "Simple"))
+
+    assert connector.get_employee_balance(employee.user_id) == before
+    assert connector.get_ledger_entries() == []
+
+
+def test_failed_ledger_write_does_not_change_balances(
+    credit_store: tuple[MockCreditConnector, list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector, _ = credit_store
+    owner = user("product-owner", "platform", Role.PRODUCT_OWNER)
+    manager = user("manager-a", "company-a", Role.CREDIT_MANAGER)
+    employee = user("employee-a1", "company-a", Role.EMPLOYEE)
+    company_before = connector.get_company("company-a")
+    employee_before = connector.get_employee_balance(employee.user_id)
+
+    def unavailable(_entry: Any) -> None:
+        raise ConnectorDataError("Ledger unavailable")
+
+    monkeypatch.setattr(connector, "append_ledger_entry", unavailable)
+    for operation in (
+        lambda: credit_rules.give_company_credits(owner, "company-a", 2),
+        lambda: credit_rules.assign_credits(manager, employee.user_id, 2),
+        lambda: credit_rules.charge(employee, "search_policies", "Standard"),
+    ):
+        with pytest.raises(ConnectorDataError):
+            run(operation())
+        assert connector.get_company("company-a") == company_before
+        assert connector.get_employee_balance(employee.user_id) == employee_before
+    assert connector.get_ledger_entries() == []
+
+
+def test_failed_refund_ledger_write_keeps_charge_intact(
+    credit_store: tuple[MockCreditConnector, list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector, _ = credit_store
+    employee = user("employee-a1", "company-a", Role.EMPLOYEE)
+    charged = run(credit_rules.charge(employee, "search_policies", "Standard"))
+    before = connector.get_employee_balance(employee.user_id)
+
+    def unavailable(_entry: Any) -> None:
+        raise ConnectorDataError("Ledger unavailable")
+
+    monkeypatch.setattr(connector, "append_ledger_entry", unavailable)
+    with pytest.raises(ConnectorDataError):
+        run(credit_rules.refund(employee, charged["id"]))
+
+    assert connector.get_employee_balance(employee.user_id) == before
+    assert [entry["type"] for entry in connector.get_ledger_entries()] == ["charged"]
+
+
+def test_concurrent_charges_cannot_overspend_one_balance(
+    credit_store: tuple[MockCreditConnector, list[dict[str, Any]]],
+) -> None:
+    connector, _ = credit_store
+    employee = user("employee-a1", "company-a", Role.EMPLOYEE)
+    connector.save_employee_balance(employee.user_id, 2)
+
+    def attempt() -> str:
+        try:
+            run(credit_rules.charge(employee, "search_policies", "Standard"))
+            return "charged"
+        except InsufficientCredits:
+            return "denied"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(lambda _: attempt(), range(2)))
+    assert sorted(outcomes) == ["charged", "denied"]
+    assert connector.get_employee_balance(employee.user_id)["balance"] == 0
+    assert [entry["type"] for entry in connector.get_ledger_entries()] == ["charged"]
+
+
+def test_mock_storage_rejects_negative_balances(
+    credit_store: tuple[MockCreditConnector, list[dict[str, Any]]],
+) -> None:
+    connector, _ = credit_store
+    company_before = connector.get_company("company-a")
+    employee_before = connector.get_employee_balance("employee-a1")
+    with pytest.raises(ConnectorDataError):
+        connector.save_company_pool("company-a", -1)
+    with pytest.raises(ConnectorDataError):
+        connector.save_employee_balance("employee-a1", -1)
+    assert connector.get_company("company-a") == company_before
+    assert connector.get_employee_balance("employee-a1") == employee_before
+
+
+def test_forged_company_or_role_cannot_spend(
+    credit_store: tuple[MockCreditConnector, list[dict[str, Any]]],
+) -> None:
+    connector, _ = credit_store
+    before = connector.get_employee_balance("employee-a1")
+    with pytest.raises(credit_rules.CreditNotFound):
+        run(credit_rules.charge(user("employee-a1", "company-b", Role.EMPLOYEE), "search_policies", "Standard"))
+    with pytest.raises(PermissionDenied):
+        run(credit_rules.charge(user("employee-a1", "company-a", Role.CREDIT_MANAGER), "search_policies", "Standard"))
+    assert connector.get_employee_balance("employee-a1") == before
+    assert connector.get_ledger_entries() == []
+
+
+def test_charge_audit_failure_restores_balance(
+    credit_store: tuple[MockCreditConnector, list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector, _ = credit_store
+    employee = user("employee-a1", "company-a", Role.EMPLOYEE)
+    before = connector.get_employee_balance(employee.user_id)["balance"]
+
+    async def audit_unavailable(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("audit unavailable")
+
+    monkeypatch.setattr(credit_rules, "_audit_move", audit_unavailable)
+    with pytest.raises(RuntimeError, match="audit unavailable"):
+        run(credit_rules.charge(employee, "search_policies", "Standard"))
+    assert connector.get_employee_balance(employee.user_id)["balance"] == before
+    assert [entry["type"] for entry in connector.get_ledger_entries()] == ["charged", "refunded"]
+
+
+def test_charge_audit_cancellation_restores_balance(
+    credit_store: tuple[MockCreditConnector, list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector, _ = credit_store
+    employee = user("employee-a1", "company-a", Role.EMPLOYEE)
+    before = connector.get_employee_balance(employee.user_id)["balance"]
+
+    async def cancelled_audit(*_args: Any, **_kwargs: Any) -> None:
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(credit_rules, "_audit_move", cancelled_audit)
+    with pytest.raises(asyncio.CancelledError):
+        run(credit_rules.charge(employee, "search_policies", "Standard"))
+
+    assert connector.get_employee_balance(employee.user_id)["balance"] == before
+    assert [entry["type"] for entry in connector.get_ledger_entries()] == [
+        "charged", "refunded"
+    ]
 
 
 @pytest.mark.parametrize("bad_amount", [0, -1, 1.5, True])

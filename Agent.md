@@ -96,8 +96,8 @@ Rule: put code in the folder that matches its job. Do not mix them.
 
 ### Credits
 12. Credit checks and deductions are done by **code**, never chosen by the AI.
-13. Order: check balance → run action → charge after success → refund on failure.
-14. Prices come from the settings table (Simple, Standard, Heavy). Never hard-code prices.
+13. Order: validate and authorize → debit the configured price → run action → refund on failure.
+14. Prices come from the price list (Simple, Standard, Complex; Heavy is a legacy alias). Never hard-code amounts in tools.
 15. Every credit move is written to an **append-only** record (add lines only, never edit or delete).
 16. Credit Manager cannot assign more than the company pool has left.
 17. Only the Credit Manager role can assign credits, and only inside their own company.

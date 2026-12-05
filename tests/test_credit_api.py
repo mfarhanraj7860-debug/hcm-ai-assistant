@@ -4,6 +4,7 @@ import asyncio
 from pathlib import Path
 import shutil
 from typing import Any
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -67,6 +68,7 @@ def request_api(
     *,
     json: Any = None,
     params: dict[str, str] | None = None,
+    headers: dict[str, str] | None = None,
 ) -> httpx.Response:
     async def request() -> httpx.Response:
         async def override_current_user(request: Request) -> Identity:
@@ -85,6 +87,7 @@ def request_api(
                     path,
                     json=json,
                     params=params,
+                    headers=headers,
                 )
         finally:
             app.dependency_overrides.clear()
@@ -348,6 +351,52 @@ def test_insufficient_company_pool_returns_409(
 
     assert response.status_code == 409
     assert "enough credits" in response.json()["detail"]
+
+
+def test_retry_key_prevents_duplicate_company_allocation_and_distribution(
+    api_store: MockCreditConnector,
+) -> None:
+    allocation_key = str(uuid4())
+    assignment_key = str(uuid4())
+    owner = USERS[Role.PRODUCT_OWNER]
+    manager = USERS[Role.CREDIT_MANAGER]
+
+    first = request_api(owner, "POST", "/admin/companies/company-a/credits",
+                        json={"amount": 5}, headers={"Idempotency-Key": allocation_key})
+    retry = request_api(owner, "POST", "/admin/companies/company-a/credits",
+                        json={"amount": 5}, headers={"Idempotency-Key": allocation_key})
+    assert first.status_code == retry.status_code == 200
+    assert first.json() == retry.json()
+    assert api_store.get_company("company-a")["credit_pool"] == 105
+
+    first = request_api(manager, "POST", "/credits/assign",
+                        json={"employee_id": "employee-a2", "amount": 3},
+                        headers={"Idempotency-Key": assignment_key})
+    retry = request_api(manager, "POST", "/credits/assign",
+                        json={"employee_id": "employee-a2", "amount": 3},
+                        headers={"Idempotency-Key": assignment_key})
+    assert first.status_code == retry.status_code == 200
+    assert first.json() == retry.json()
+    assert api_store.get_company("company-a")["credit_pool"] == 102
+    assert api_store.get_employee_balance("employee-a2")["balance"] == 3
+
+    conflict = request_api(manager, "POST", "/credits/assign",
+                           json={"employee_id": "employee-a2", "amount": 4},
+                           headers={"Idempotency-Key": assignment_key})
+    assert conflict.status_code == 422
+    assert api_store.get_employee_balance("employee-a2")["balance"] == 3
+
+
+def test_invalid_retry_key_does_not_allocate(
+    api_store: MockCreditConnector,
+) -> None:
+    before = api_store.get_company("company-a")
+    response = request_api(
+        USERS[Role.PRODUCT_OWNER], "POST", "/admin/companies/company-a/credits",
+        json={"amount": 5}, headers={"Idempotency-Key": "not-a-uuid"},
+    )
+    assert response.status_code == 422
+    assert api_store.get_company("company-a") == before
 
 
 def test_identity_fields_are_rejected_from_mutation_body(
