@@ -24,7 +24,7 @@ const roles = [
   },
   {
     id: "product_owner",
-    description: "Review and manage company policies.",
+    description: "Manage company credits and policies.",
     Icon: FileText,
   },
 ] as const;

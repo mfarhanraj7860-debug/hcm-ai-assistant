@@ -48,7 +48,7 @@ describe("sidebar", () => {
   it.each([
     ["employee", 4],
     ["credit_manager", 4],
-    ["product_owner", 3],
+    ["product_owner", 4],
   ] as const)("shows current routes for %s", (role, count) => {
     show(role, "/chat");
     expect(
@@ -56,9 +56,18 @@ describe("sidebar", () => {
         .getByRole("navigation", { name: "AI Assistant pages" })
         .querySelectorAll("a"),
     ).toHaveLength(count);
-    if (role === "product_owner")
+    if (role === "product_owner") {
+      expect(screen.getByRole("link", { name: "Companies" })).toHaveAttribute(
+        "href",
+        "/companies",
+      );
       expect(
         screen.queryByRole("link", { name: "My Credits" }),
       ).not.toBeInTheDocument();
+    } else {
+      expect(
+        screen.queryByRole("link", { name: "Companies" }),
+      ).not.toBeInTheDocument();
+    }
   });
 });

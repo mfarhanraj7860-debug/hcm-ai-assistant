@@ -1,5 +1,6 @@
 export type Role = "employee" | "credit_manager" | "product_owner";
-export type PagePath = "/credits" | "/policies" | "/chat" | "/settings";
+export type PagePath =
+  "/companies" | "/credits" | "/policies" | "/chat" | "/settings";
 
 export const roleLabels: Record<Role, string> = {
   employee: "Employee",
@@ -11,10 +12,11 @@ export const roleLabels: Record<Role, string> = {
 export const allowedPages: Record<Role, PagePath[]> = {
   employee: ["/credits", "/policies", "/chat", "/settings"],
   credit_manager: ["/credits", "/policies", "/chat", "/settings"],
-  product_owner: ["/policies", "/chat", "/settings"],
+  product_owner: ["/companies", "/policies", "/chat", "/settings"],
 };
 
 export const pageTitles: Record<PagePath, string> = {
+  "/companies": "Companies",
   "/credits": "My Credits",
   "/policies": "Policies",
   "/chat": "Chat",

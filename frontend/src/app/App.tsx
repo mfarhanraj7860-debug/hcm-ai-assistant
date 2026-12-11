@@ -6,10 +6,12 @@ import { useAuth } from "../lib/auth";
 import { RoleSelectionPage } from "../features/roles/RoleSelectionPage";
 import { ChatPage } from "../features/chat/ChatPage";
 import { CreditsPage } from "../features/credits/CreditsPage";
+import { CompaniesPage } from "../features/companies/CompaniesPage";
 import { PoliciesPage } from "../features/policies/PoliciesPage";
 import { SettingsPage } from "../features/settings/SettingsPage";
 
 const pages = {
+  "/companies": <CompaniesPage />,
   "/credits": <CreditsPage />,
   "/policies": <PoliciesPage />,
   "/chat": <ChatPage />,
